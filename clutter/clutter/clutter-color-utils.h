@@ -55,6 +55,7 @@ typedef enum _ClutterTransferFunction
   CLUTTER_TRANSFER_FUNCTION_PQ,
   CLUTTER_TRANSFER_FUNCTION_BT1886,
   CLUTTER_TRANSFER_FUNCTION_LINEAR,
+  CLUTTER_TRANSFER_FUNCTION_HLG,
 } ClutterTransferFunction;
 
 typedef enum _ClutterColorimetryType

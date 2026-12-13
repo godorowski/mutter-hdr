@@ -98,6 +98,18 @@ G_DECLARE_FINAL_TYPE (ClutterColorOpSrgbPiecewiseInvEotf,
 CLUTTER_EXPORT
 ClutterColorOp * clutter_color_op_srgb_piecewise_inv_eotf_new (gboolean unit_range_only);
 
+#define CLUTTER_TYPE_COLOR_OP_HLG_EOTF (clutter_color_op_hlg_eotf_get_type ())
+G_DECLARE_FINAL_TYPE (ClutterColorOpHlgEotf, clutter_color_op_hlg_eotf,
+                      CLUTTER, COLOR_OP_HLG_EOTF, ClutterColorOp)
+
+ClutterColorOp * clutter_color_op_hlg_eotf_new (void);
+
+#define CLUTTER_TYPE_COLOR_OP_HLG_INV_EOTF (clutter_color_op_hlg_inv_eotf_get_type ())
+G_DECLARE_FINAL_TYPE (ClutterColorOpHlgInvEotf, clutter_color_op_hlg_inv_eotf,
+                      CLUTTER, COLOR_OP_HLG_INV_EOTF, ClutterColorOp)
+
+ClutterColorOp * clutter_color_op_hlg_inv_eotf_new (void);
+
 #define CLUTTER_TYPE_COLOR_OP_PQ_EOTF (clutter_color_op_pq_eotf_get_type ())
 CLUTTER_EXPORT
 G_DECLARE_FINAL_TYPE (ClutterColorOpPqEotf,

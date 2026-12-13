@@ -181,6 +181,40 @@ static const char srgb_piecewise_inv_eotf_source[] =
   "  return vec4 (srgb_piecewise_inv_eotf (color.rgb), color.a);\n"
   "}\n";
 
+static const char hlg_eotf_source[] =
+  "float hlg_inverse_oetf (float x)\n"
+  "{\n"
+  "  x = clamp (x, 0.0, 1.0);\n"
+  "  if (x <= 0.5)\n"
+  "    return x * x / 3.0;\n"
+  "  return (exp ((x - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;\n"
+  "}\n"
+  "vec3 hlg_eotf (vec3 rgb)\n"
+  "{\n"
+  "  vec3 scene = vec3 (hlg_inverse_oetf (rgb.r), hlg_inverse_oetf (rgb.g),\n"
+  "                     hlg_inverse_oetf (rgb.b));\n"
+  "  float y = dot (scene, vec3 (0.2627, 0.6780, 0.0593));\n"
+  "  return scene * pow (y, 0.2);\n"
+  "}\n";
+
+static const char hlg_inv_eotf_source[] =
+  "float hlg_oetf (float x)\n"
+  "{\n"
+  "  x = clamp (x, 0.0, 1.0);\n"
+  "  if (x <= 1.0 / 12.0)\n"
+  "    return sqrt (3.0 * x);\n"
+  "  return 0.17883277 * log (12.0 * x - 0.28466892) + 0.55991073;\n"
+  "}\n"
+  "vec3 hlg_inv_eotf (vec3 rgb)\n"
+  "{\n"
+  "  rgb = max (rgb, vec3 (0.0));\n"
+  "  float y = dot (rgb, vec3 (0.2627, 0.6780, 0.0593));\n"
+  "  if (y <= 0.0)\n"
+  "    return vec3 (0.0);\n"
+  "  vec3 scene = rgb * pow (y, 1.0 / 1.2 - 1.0);\n"
+  "  return vec3 (hlg_oetf (scene.r), hlg_oetf (scene.g), hlg_oetf (scene.b));\n"
+  "}\n";
+
 static const char pq_eotf_source[] =
   "vec3 pq_eotf (vec3 color)\n"
   "{\n"
@@ -774,6 +808,16 @@ static const ShaderOpInfo shader_op_infos[] = {
     .get_type = clutter_color_op_srgb_piecewise_inv_eotf_get_type,
     .shader_source = srgb_piecewise_inv_eotf_source,
     .invocation = "vec4 (srgb_piecewise_inv_eotf (color.rgb), color.a)",
+  },
+  {
+    .get_type = clutter_color_op_hlg_eotf_get_type,
+    .shader_source = hlg_eotf_source,
+    .invocation = "vec4 (hlg_eotf (color.rgb), color.a)",
+  },
+  {
+    .get_type = clutter_color_op_hlg_inv_eotf_get_type,
+    .shader_source = hlg_inv_eotf_source,
+    .invocation = "vec4 (hlg_inv_eotf (color.rgb), color.a)",
   },
   {
     .get_type = clutter_color_op_pq_eotf_get_type,

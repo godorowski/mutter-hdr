@@ -80,6 +80,8 @@ clutter_eotf_to_string (ClutterEOTF eotf)
           return "sRGB piece-wise";
         case CLUTTER_TRANSFER_FUNCTION_GAMMA22:
           return "gamma 2.2";
+        case CLUTTER_TRANSFER_FUNCTION_HLG:
+          return "HLG";
         case CLUTTER_TRANSFER_FUNCTION_PQ:
           return "PQ";
         case CLUTTER_TRANSFER_FUNCTION_BT1886:
@@ -109,6 +111,15 @@ static const ClutterLuminance bt1886_default_luminance = {
   .max = 100.0f,
   .ref = 100.0f,
   .mastering_max = 100.0f,
+};
+
+/* Wayland color-management-v1 reference HLG display. */
+static const ClutterLuminance hlg_default_luminance = {
+  .type = CLUTTER_LUMINANCE_TYPE_DERIVED,
+  .min = 0.005f,
+  .max = 1000.0f,
+  .ref = 203.0f,
+  .mastering_max = 1000.0f,
 };
 
 static const ClutterLuminance pq_default_luminance = {
@@ -209,6 +220,8 @@ clutter_eotf_get_default_luminance (ClutterEOTF eotf)
           return &sdr_default_luminance;
         case CLUTTER_TRANSFER_FUNCTION_BT1886:
           return &bt1886_default_luminance;
+        case CLUTTER_TRANSFER_FUNCTION_HLG:
+          return &hlg_default_luminance;
         case CLUTTER_TRANSFER_FUNCTION_PQ:
           return &pq_default_luminance;
         }

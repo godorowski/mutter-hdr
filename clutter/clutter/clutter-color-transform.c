@@ -251,6 +251,8 @@ create_eotf_op (const ClutterEOTF *eotf)
     {
     case CLUTTER_TRANSFER_FUNCTION_SRGB_PIECEWISE:
       return clutter_color_op_srgb_piecewise_eotf_new (FALSE);
+    case CLUTTER_TRANSFER_FUNCTION_HLG:
+      return clutter_color_op_hlg_eotf_new ();
     case CLUTTER_TRANSFER_FUNCTION_PQ:
       return clutter_color_op_pq_eotf_new ();
     case CLUTTER_TRANSFER_FUNCTION_BT1886:
@@ -279,6 +281,8 @@ create_inv_eotf_op (const ClutterEOTF *eotf)
     {
     case CLUTTER_TRANSFER_FUNCTION_SRGB_PIECEWISE:
       return clutter_color_op_srgb_piecewise_inv_eotf_new (FALSE);
+    case CLUTTER_TRANSFER_FUNCTION_HLG:
+      return clutter_color_op_hlg_inv_eotf_new ();
     case CLUTTER_TRANSFER_FUNCTION_PQ:
       return clutter_color_op_pq_inv_eotf_new ();
     case CLUTTER_TRANSFER_FUNCTION_BT1886:
@@ -1012,15 +1016,28 @@ add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
 
   headroom = clutter_color_state_params_get_output_headroom (
     CLUTTER_COLOR_STATE_PARAMS (target));
-  if (headroom <= 0.0f)
-    return;
 
   params = CLUTTER_COLOR_STATE_PARAMS (source);
   eotf = clutter_color_state_params_get_eotf (params);
   if (eotf->type != CLUTTER_EOTF_TYPE_NAMED ||
       (eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_PQ &&
+       eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_HLG &&
        eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_LINEAR))
     return;
+
+  /* Ordinary SDR targets and their linear blend buffers have no
+   * headroom above diffuse white. Exclude extended blend buffers and
+   * PQ outputs with an unknown peak. */
+  if (headroom <= 0.0f)
+    {
+      const ClutterLuminance *dst = clutter_color_state_get_luminance (target);
+
+      if (eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_HLG ||
+          dst->ref != dst->max || dst->mastering_max > dst->max)
+        return;
+
+      headroom = 1.0f;
+    }
 
   /* For a physical output, never infer a peak from the PQ ceiling.
    * For an SDR recording, even untagged HDR needs a bounded shoulder.
@@ -1036,6 +1053,8 @@ add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
   else if (metadata->has_luminance && metadata->max_lum > 0.0f &&
            metadata->max_lum <= 10000.0f)
     source_peak = metadata->max_lum;
+  else if (eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_HLG)
+    source_peak = lum->max;
   else if (clutter_color_state_params_is_sdr_capture (
              CLUTTER_COLOR_STATE_PARAMS (target)) &&
            (eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_PQ ||

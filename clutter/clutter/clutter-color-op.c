@@ -434,6 +434,124 @@ clutter_color_op_srgb_piecewise_inv_eotf_new (gboolean unit_range_only)
   return CLUTTER_COLOR_OP (g_steal_pointer (&op));
 }
 
+/* ITU-R BT.2100-2, Table 5. Wayland describes HLG on a 1000 cd/m²
+ * reference display (system gamma 1.2). Use zero black lift. The OOTF
+ * depends on all three channels, so this cannot be a set of 1D curves. */
+static float
+hlg_inverse_oetf (float x)
+{
+  x = CLAMP (x, 0.0f, 1.0f);
+  if (x <= 0.5f)
+    return x * x / 3.0f;
+
+  return (expf ((x - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f;
+}
+
+static float
+hlg_oetf (float x)
+{
+  x = CLAMP (x, 0.0f, 1.0f);
+  if (x <= 1.0f / 12.0f)
+    return sqrtf (3.0f * x);
+
+  return 0.17883277f * logf (12.0f * x - 0.28466892f) + 0.55991073f;
+}
+
+static float
+hlg_luma (const float *rgb)
+{
+  return 0.2627f * rgb[0] + 0.6780f * rgb[1] + 0.0593f * rgb[2];
+}
+
+struct _ClutterColorOpHlgEotf
+{
+  ClutterColorOp parent;
+};
+
+G_DEFINE_TYPE (ClutterColorOpHlgEotf, clutter_color_op_hlg_eotf,
+               CLUTTER_TYPE_COLOR_OP)
+
+static void
+clutter_color_op_hlg_eotf_do_transform (ClutterColorOp *op,
+                                        float          *data,
+                                        size_t          n_samples)
+{
+  for (size_t i = 0; i < n_samples; i++, data += 4)
+    {
+      float gain;
+
+      for (int c = 0; c < 3; c++)
+        data[c] = hlg_inverse_oetf (data[c]);
+
+      gain = powf (hlg_luma (data), 0.2f);
+      for (int c = 0; c < 3; c++)
+        data[c] *= gain;
+    }
+}
+
+static void
+clutter_color_op_hlg_eotf_class_init (ClutterColorOpHlgEotfClass *klass)
+{
+  CLUTTER_COLOR_OP_CLASS (klass)->do_transform =
+    clutter_color_op_hlg_eotf_do_transform;
+}
+
+static void
+clutter_color_op_hlg_eotf_init (ClutterColorOpHlgEotf *op)
+{
+}
+
+ClutterColorOp *
+clutter_color_op_hlg_eotf_new (void)
+{
+  return g_object_new (CLUTTER_TYPE_COLOR_OP_HLG_EOTF, NULL);
+}
+
+struct _ClutterColorOpHlgInvEotf
+{
+  ClutterColorOp parent;
+};
+
+G_DEFINE_TYPE (ClutterColorOpHlgInvEotf, clutter_color_op_hlg_inv_eotf,
+               CLUTTER_TYPE_COLOR_OP)
+
+static void
+clutter_color_op_hlg_inv_eotf_do_transform (ClutterColorOp *op,
+                                            float          *data,
+                                            size_t          n_samples)
+{
+  for (size_t i = 0; i < n_samples; i++, data += 4)
+    {
+      float y, gain;
+
+      for (int c = 0; c < 3; c++)
+        data[c] = MAX (data[c], 0.0f);
+
+      y = hlg_luma (data);
+      gain = y > 0.0f ? powf (y, 1.0f / 1.2f - 1.0f) : 0.0f;
+      for (int c = 0; c < 3; c++)
+        data[c] = hlg_oetf (data[c] * gain);
+    }
+}
+
+static void
+clutter_color_op_hlg_inv_eotf_class_init (ClutterColorOpHlgInvEotfClass *klass)
+{
+  CLUTTER_COLOR_OP_CLASS (klass)->do_transform =
+    clutter_color_op_hlg_inv_eotf_do_transform;
+}
+
+static void
+clutter_color_op_hlg_inv_eotf_init (ClutterColorOpHlgInvEotf *op)
+{
+}
+
+ClutterColorOp *
+clutter_color_op_hlg_inv_eotf_new (void)
+{
+  return g_object_new (CLUTTER_TYPE_COLOR_OP_HLG_INV_EOTF, NULL);
+}
+
 struct _ClutterColorOpPqEotf
 {
   ClutterColorOp parent;

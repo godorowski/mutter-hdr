@@ -235,6 +235,7 @@ clutter_color_state_params_required_format (ClutterColorState *color_state)
         case CLUTTER_TRANSFER_FUNCTION_BT1886:
         case CLUTTER_TRANSFER_FUNCTION_GAMMA22:
           return CLUTTER_ENCODING_REQUIRED_FORMAT_UINT8;
+        case CLUTTER_TRANSFER_FUNCTION_HLG:
         case CLUTTER_TRANSFER_FUNCTION_PQ:
           return CLUTTER_ENCODING_REQUIRED_FORMAT_UINT10;
         case CLUTTER_TRANSFER_FUNCTION_LINEAR:
@@ -272,7 +273,8 @@ clutter_color_state_params_get_blending (ClutterColorState *color_state,
       blending_eotf.tf_name = CLUTTER_TRANSFER_FUNCTION_LINEAR;
     }
   else if (blending_eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
-           blending_eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
+           (blending_eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ ||
+            blending_eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_HLG))
     {
       blending_colorimetry.type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE;
       blending_colorimetry.colorspace = CLUTTER_COLORSPACE_SRGB;
@@ -707,6 +709,9 @@ cicp_transfer_to_clutter (ClutterCicpTransfer   transfer,
       eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_PQ;
       return TRUE;
     case CLUTTER_CICP_TRANSFER_HLG:
+      eotf->type = CLUTTER_EOTF_TYPE_NAMED;
+      eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_HLG;
+      return TRUE;
     default:
       g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
                    "Unhandled cicp transfer characteristics: %u",
