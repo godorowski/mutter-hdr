@@ -1689,6 +1689,119 @@ apply_night_light_temperature (MetaColorDevice *color_device,
 }
 
 static void
+set_test_hdr_profile (GSettings   *settings,
+                      MetaMonitor *monitor,
+                      const char  *connector,
+                      double       gain,
+                      gint32       red)
+{
+  const double xy[] = { 0.68, 0.32, 0.265, 0.69, 0.15, 0.06, 0.3127, 0.329 };
+  const double matrix[] = { gain, 0, 0, 0, 1, 0, 0, 0, 1 };
+  const gint32 curves[] = { 0, red, 0, 65536, 0, 65536 };
+  GVariantBuilder entries;
+
+  g_variant_builder_init (&entries, G_VARIANT_TYPE ("a(sssss(ddd)adadai)"));
+  g_variant_builder_add (
+    &entries, "(sssss(ddd)@ad@ad@ai)", connector, meta_monitor_get_vendor (monitor),
+    meta_monitor_get_product (monitor), meta_monitor_get_serial (monitor),
+    "test.icc", 0.01, 850.0, 430.0,
+    g_variant_new_fixed_array (G_VARIANT_TYPE_DOUBLE, xy, 8, sizeof (double)),
+    g_variant_new_fixed_array (G_VARIANT_TYPE_DOUBLE, matrix, 9, sizeof (double)),
+    g_variant_new_fixed_array (G_VARIANT_TYPE_INT32, curves, 6, sizeof (gint32)));
+  g_assert_true (g_settings_set_value (settings, "hdr-profiles",
+                                       g_variant_builder_end (&entries)));
+}
+
+static void
+meta_test_hdr_profile (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  MetaMonitorManager *manager = meta_backend_get_monitor_manager (backend);
+  MetaColorManager *colors = meta_backend_get_color_manager (backend);
+  MetaDebugControl *debug = meta_context_get_debug_control (test_context);
+  g_autoptr (GSettings) settings = g_settings_new ("org.gnome.mutter");
+  MonitorTestCaseSetup setup = base_monitor_setup;
+  MetaMonitorTestSetup *test_setup;
+  MetaMonitor *monitor;
+  MetaColorDevice *device;
+  const char *connector;
+  const ClutterColorMasteringMetadata *target;
+  g_autoptr (ClutterColorState) automatic = NULL;
+  g_autoptr (ClutterColorState) calibrated = NULL;
+  ClutterColorState *advertised;
+  GVariantBuilder entries;
+
+  setup.outputs[0].serial = "hdr-profile";
+  test_setup = meta_create_monitor_test_setup (backend, &setup,
+                                               MONITOR_TEST_FLAG_NO_STORED);
+  meta_monitor_manager_test_emulate_hotplug (META_MONITOR_MANAGER_TEST (manager),
+                                             test_setup);
+  monitor = meta_monitor_manager_get_monitors (manager)->data;
+  connector = meta_monitor_get_connector (monitor);
+  device = meta_color_manager_get_color_device (colors, monitor);
+  while (!meta_color_device_is_ready (device))
+    g_main_context_iteration (NULL, TRUE);
+
+  g_object_set (debug, "force-hdr", TRUE, NULL);
+  automatic = g_object_ref (meta_color_device_get_color_state (device));
+  set_test_hdr_profile (settings, monitor, "other", 0.9, 64000);
+  g_assert_true (automatic == meta_color_device_get_render_color_state (device));
+  set_test_hdr_profile (settings, monitor, connector, NAN, 64000);
+  g_assert_true (automatic == meta_color_device_get_render_color_state (device));
+  set_test_hdr_profile (settings, monitor, connector, 0.9, 65537);
+  g_assert_true (automatic == meta_color_device_get_render_color_state (device));
+
+  set_test_hdr_profile (settings, monitor, connector, 0.9, 64000);
+  advertised = meta_color_device_get_color_state (device);
+  target = clutter_color_state_params_get_mastering_metadata (
+    CLUTTER_COLOR_STATE_PARAMS (advertised));
+  g_assert_true (target->has_luminance && target->has_max_fall && target->has_primaries);
+  g_assert_cmpfloat (target->max_lum, ==, 850);
+  g_assert_cmpfloat (target->max_fall, ==, 430);
+  g_assert_cmpfloat (target->primaries.r_x, ==, 0.68f);
+  calibrated = g_object_ref (meta_color_device_get_render_color_state (device));
+  g_assert_false (clutter_color_state_equals (advertised, calibrated));
+
+  /* A LUT-only edit must invalidate rendering without changing feedback. */
+  set_test_hdr_profile (settings, monitor, connector, 0.9, 62000);
+  g_assert_true (advertised == meta_color_device_get_color_state (device));
+  g_assert_false (clutter_color_state_equals (
+    calibrated, meta_color_device_get_render_color_state (device)));
+  set_test_hdr_profile (settings, monitor, connector, 0.9, 64000);
+  apply_night_light_temperature (device, 3900, TRUE);
+  g_assert_false (clutter_color_state_equals (
+    calibrated, meta_color_device_get_render_color_state (device)));
+  apply_night_light_temperature (device, 6500, FALSE);
+  g_assert_true (clutter_color_state_equals (
+    calibrated, meta_color_device_get_render_color_state (device)));
+
+  g_variant_builder_init (&entries, G_VARIANT_TYPE ("a(ssssuu)"));
+  g_variant_builder_add (&entries, "(ssssuu)", connector,
+                         meta_monitor_get_vendor (monitor),
+                         meta_monitor_get_product (monitor),
+                         meta_monitor_get_serial (monitor), 400u, 175u);
+  g_assert_true (g_settings_set_value (settings, "hdr-calibration",
+                                       g_variant_builder_end (&entries)));
+  target = clutter_color_state_params_get_mastering_metadata (
+    CLUTTER_COLOR_STATE_PARAMS (meta_color_device_get_color_state (device)));
+  g_assert_cmpfloat (target->max_lum, ==, 400);
+  g_assert_cmpfloat (target->max_fall, ==, 400);
+  g_assert_true (target->has_primaries);
+  g_settings_reset (settings, "hdr-calibration");
+
+  g_object_set (debug, "force-hdr", FALSE, NULL);
+  g_assert_true (meta_color_device_get_render_color_state (device) ==
+                 meta_color_device_get_color_state (device));
+  g_object_set (debug, "force-hdr", TRUE, NULL);
+  g_assert_true (clutter_color_state_equals (
+    calibrated, meta_color_device_get_render_color_state (device)));
+  g_settings_reset (settings, "hdr-profiles");
+  g_assert_true (clutter_color_state_equals (
+    automatic, meta_color_device_get_render_color_state (device)));
+  g_object_set (debug, "force-hdr", FALSE, NULL);
+}
+
+static void
 meta_test_hdr_night_light (void)
 {
   MetaBackend *backend = meta_context_get_backend (test_context);
@@ -2030,6 +2143,8 @@ init_tests (void)
 
   add_color_test ("/color-management/device/basic",
                   meta_test_color_management_device_basic);
+  add_color_test ("/color-management/device/hdr-profile",
+                  meta_test_hdr_profile);
   add_color_test ("/color-management/device/hdr-calibration",
                   meta_test_hdr_calibration);
   add_color_test ("/color-management/device/no-gamma",
