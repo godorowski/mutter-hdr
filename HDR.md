@@ -9,6 +9,12 @@ Branch `infinityos/hdr-51` starts at GNOME 51.2 (`4613adac57f3`). It is for deve
 - HDR outputs report available EDID target brightness and panel primaries separately from the PQ signal range. EDID is a display claim, not a measured calibration. Missing peak data leaves the normal PQ fallback in place.
 - Tests exercise v1, v2 and v3 feature negotiation, the Windows descriptions, conversion of neutral scRGB pixels into PQ and synthetic monitor data.
 
+## HLG video
+
+Wayland color-management v1–v3 clients can submit Hybrid Log-Gamma (HLG) surfaces. Clutter also accepts CICP transfer 18 for full-range RGB. The CPU and GLSL conversions implement the [BT.2100-2 Table 5](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-2-201807-S%21%21PDF-E.pdf#page=8) equations with BT.2020 luminance coefficients, system gamma 1.2 and zero black lift. The [Wayland reference display](https://wayland.app/protocols/color-management-v1#wp_color_manager_v1:enum:transfer_function) has a 1,000 cd/m² peak and 203 cd/m² reference white. The default 0.005 cd/m² minimum is metadata. At 75% HLG signal, neutral white decodes to about 203.15 cd/m² before output adjustments.
+
+With no MaxCLL or mastering peak, HLG uses the signal maximum as its source peak. The same highlight curve used for tagged PQ content adapts HLG to a dimmer target. A brighter display keeps the source range. Standard SDR destinations and SDR monitor recordings fit highlights to SDR white. Physical HDR output stays in PQ. Tests compare all 1,024 neutral codes on simulated 600- and 1,200-nit displays, an unknown-peak display, SDR and SDR capture. They also check mixed colors, transparency, the inverse conversion and both blend modes. Physical playback and non-BT.2020 HLG content remain unverified.
+
 ## Tone mapping
 
 When a PQ or extended linear surface advertises a content peak above the available display range, the compositor compresses its highlights in linear BT.2020. A valid MaxCLL takes precedence over mastering peak. The target comes from a saved calibration or the display's EDID. Missing source or display peak information leaves the existing brightness conversion in place. In particular, the predefined Windows encodings supply no peak.
@@ -25,7 +31,7 @@ HDR Night Light takes the neutral color of GNOME’s SDR gamma 2.2 temperature r
 
 GNOME’s existing PipeWire monitor source offers BT.2020 PQ to compatible consumers. When a consumer requests BT.709 gamma 2.2 on an HDR monitor, the fork renders an independent SDR image. It uses SDR white as the peak, fits colors to BT.709 and uses the existing highlight curve. For PQ and extended scRGB without peak metadata it uses a conservative 10,000-nit source bound for this SDR conversion only. The shared-memory path repaints when the view’s color state differs from the recording target. The DMA-BUF blending cache checks image size and both color states before reuse.
 
-The integration test paints four PQ patches onto a virtual HDR monitor and reads the BGRx pixels from a real PipeWire shared-memory stream. It checks each channel against the reference within two 8-bit levels. This covers the monitor source. Window-only recording, screenshots, HDR clients and DMA-BUF interoperability still need separate checks.
+The integration test paints four PQ and four HLG patches onto a virtual HDR monitor and reads the BGRx pixels from a real PipeWire shared-memory stream. It checks each channel against the reference within two 8-bit levels. This covers the monitor source. Window-only recording, screenshots, HDR clients and DMA-BUF interoperability still need separate checks.
 
 ## Per-monitor calibration
 
@@ -57,7 +63,7 @@ The focused tests exercise the compositor in isolation. They check a 4,000-nit r
 
 ## Remaining work
 
-Check hardware scanout transitions, PQ luminance, panel gamut and Night Light on measured displays. Validate real HDR games, media playback, capture, mixed outputs and suspend before considering InfinityOS packaging. The graphical wizard can discard edits before Save. Timed rollback after Save is still pending. HLG input, dedicated HDR display profiles and extended range on SDR panels are still pending.
+Check hardware scanout transitions, PQ luminance, panel gamut and Night Light on measured displays. Validate real HDR games, media playback, capture, mixed outputs and suspend before considering InfinityOS packaging. The graphical wizard can discard edits before Save. Timed rollback after Save is still pending. Dedicated HDR display profiles and extended range on SDR panels are still pending.
 
 ## Attribution
 
