@@ -119,6 +119,18 @@
       </description>
     </key>
 
+    <key name="hdr-calibration" type="a(ssssuu)">
+      <default>[]</default>
+      <summary>Per-monitor HDR calibration</summary>
+      <description>
+        Each entry contains the connector, vendor, product, serial number,
+        peak brightness and reference white at 100% brightness. Luminances
+        are in cd/m². Reference white must be positive and may not exceed
+        peak brightness. Remove an entry to restore automatic detection.
+        These settings apply only to HDR outputs.
+      </description>
+    </key>
+
     <key name="output-luminance" type="a(ssssud)">
       <default>[]</default>
       <!-- TRANSLATORS: Luminance is different from brightness.
