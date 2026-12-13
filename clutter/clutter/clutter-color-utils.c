@@ -301,6 +301,36 @@ clutter_luminance_equal (const ClutterLuminance *lum,
          luminance_value_approx_equal (lum->ref, other_lum->ref, 0.1f);
 }
 
+gboolean
+clutter_mastering_metadata_equal (const ClutterColorMasteringMetadata *mastering,
+                                  const ClutterColorMasteringMetadata *other_mastering)
+{
+  if (mastering->has_primaries != other_mastering->has_primaries ||
+      mastering->has_luminance != other_mastering->has_luminance ||
+      mastering->has_max_cll != other_mastering->has_max_cll ||
+      mastering->has_max_fall != other_mastering->has_max_fall)
+    return FALSE;
+
+  if (mastering->has_primaries &&
+      !clutter_primaries_equal (&mastering->primaries, &other_mastering->primaries))
+    return FALSE;
+
+  /* A small change in peak or sustained brightness is significant for
+   * output feedback, even if the transfer curves compare equal. */
+  if (mastering->has_luminance &&
+      (mastering->min_lum != other_mastering->min_lum ||
+       mastering->max_lum != other_mastering->max_lum))
+    return FALSE;
+
+  if (mastering->has_max_cll && mastering->max_cll != other_mastering->max_cll)
+    return FALSE;
+
+  if (mastering->has_max_fall && mastering->max_fall != other_mastering->max_fall)
+    return FALSE;
+
+  return TRUE;
+}
+
 const ClutterPrimaries *
 clutter_colorimetry_get_primaries (const ClutterColorimetry *colorimetry)
 {
