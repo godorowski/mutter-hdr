@@ -1007,6 +1007,88 @@ clutter_color_op_curve_1d_get_data (ClutterColorOp  *op,
     *out_a = priv->a;
 }
 
+/* The input is unassociated linear BT.2020 RGB, in source signal units.
+ * Keep shadows and diffuse white unchanged when headroom permits. Above
+ * the knee, f(x) = knee + d / (1 + curvature * d), where d = x - knee.
+ * This matches the linear slope at the knee and maps source_peak to
+ * target_peak. A shared RGB scale preserves chromaticity and alpha. */
+struct _ClutterColorOpToneMap
+{
+  ClutterColorOp parent;
+
+  float knee;
+  float curvature;
+  float limit;
+};
+
+G_DEFINE_TYPE (ClutterColorOpToneMap, clutter_color_op_tone_map,
+               CLUTTER_TYPE_COLOR_OP)
+
+static void
+clutter_color_op_tone_map_do_transform (ClutterColorOp *op,
+                                        float          *data,
+                                        size_t          n_samples)
+{
+  ClutterColorOpToneMap *map = CLUTTER_COLOR_OP_TONE_MAP (op);
+
+  for (size_t i = 0; i < n_samples; i++, data += 4)
+    {
+      float peak = MAX (data[0], MAX (data[1], data[2]));
+      float delta, mapped, scale;
+
+      if (peak <= map->knee)
+        continue;
+
+      delta = peak - map->knee;
+      mapped = map->knee + delta / (1.0f + map->curvature * delta);
+      scale = MIN (mapped, map->limit) / peak;
+      data[0] *= scale;
+      data[1] *= scale;
+      data[2] *= scale;
+    }
+}
+
+static void
+clutter_color_op_tone_map_class_init (ClutterColorOpToneMapClass *klass)
+{
+  CLUTTER_COLOR_OP_CLASS (klass)->do_transform =
+    clutter_color_op_tone_map_do_transform;
+}
+
+static void
+clutter_color_op_tone_map_init (ClutterColorOpToneMap *map)
+{
+}
+
+ClutterColorOp *
+clutter_color_op_tone_map_new (float source_peak,
+                               float target_peak,
+                               float reference_white)
+{
+  ClutterColorOpToneMap *map;
+
+  g_return_val_if_fail (target_peak > 0 && source_peak > target_peak, NULL);
+
+  map = g_object_new (CLUTTER_TYPE_COLOR_OP_TONE_MAP, NULL);
+  map->limit = target_peak;
+  map->knee = CLAMP (reference_white, 0.5f * target_peak, 0.8f * target_peak);
+  map->curvature = 1.0f / (target_peak - map->knee) -
+                   1.0f / (source_peak - map->knee);
+
+  return CLUTTER_COLOR_OP (map);
+}
+
+void
+clutter_color_op_tone_map_get_params (ClutterColorOp *op,
+                                      float           params[3])
+{
+  ClutterColorOpToneMap *map = CLUTTER_COLOR_OP_TONE_MAP (op);
+
+  params[0] = map->knee;
+  params[1] = map->curvature;
+  params[2] = map->limit;
+}
+
 typedef struct _ClutterColorOpMultiplyPrivate
 {
   float value;

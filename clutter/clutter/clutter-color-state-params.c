@@ -54,6 +54,9 @@ typedef struct _ClutterColorStateParams
   ClutterEOTF eotf;
   ClutterLuminance luminance;
   ClutterColorMasteringMetadata mastering;
+
+  /* Display peak / reference white. Zero for unknown targets and sources. */
+  float output_headroom;
 } ClutterColorStateParams;
 
 G_DEFINE_TYPE (ClutterColorStateParams,
@@ -142,7 +145,8 @@ clutter_color_state_params_equals (ClutterColorState *color_state,
   target_lum =
     clutter_color_state_params_get_luminance (other_color_state_params);
 
-  if (!clutter_luminance_equal (lum, target_lum))
+  if (color_state_params->output_headroom != other_color_state_params->output_headroom ||
+      !clutter_luminance_equal (lum, target_lum))
     return FALSE;
 
   return clutter_mastering_metadata_equal (&color_state_params->mastering,
@@ -240,6 +244,7 @@ clutter_color_state_params_get_blending (ClutterColorState *color_state,
   ClutterColorimetry blending_colorimetry;
   ClutterEOTF blending_eotf;
   ClutterLuminance luminance, blending_luminance;
+  ClutterColorState *blending;
 
   blending_colorimetry = color_state_params->colorimetry;
   blending_eotf = color_state_params->eotf;
@@ -278,10 +283,16 @@ clutter_color_state_params_get_blending (ClutterColorState *color_state,
 
   g_object_get (G_OBJECT (color_state), "context", &context, NULL);
 
-  return clutter_color_state_params_new_from_primitives (context,
-                                                         blending_colorimetry,
-                                                         blending_eotf,
-                                                         blending_luminance);
+  blending = clutter_color_state_params_new_from_primitives (context,
+                                                             blending_colorimetry,
+                                                             blending_eotf,
+                                                             blending_luminance);
+  /* The blend buffer is a destination for individual surfaces. Forward
+   * headroom only, so the final conversion has no source peak to map. */
+  CLUTTER_COLOR_STATE_PARAMS (blending)->output_headroom =
+    color_state_params->output_headroom;
+
+  return blending;
 }
 
 static guint
@@ -506,6 +517,33 @@ clutter_color_state_params_new_with_mastering (ClutterContext                   
     }
 
   return color_state;
+}
+
+ClutterColorState *
+clutter_color_state_params_new_for_output (ClutterContext                      *context,
+                                           ClutterColorimetry                   colorimetry,
+                                           ClutterEOTF                          eotf,
+                                           ClutterLuminance                     luminance,
+                                           const ClutterColorMasteringMetadata *target)
+{
+  ClutterColorState *state;
+
+  state = clutter_color_state_params_new_with_mastering (context, colorimetry,
+                                                         eotf, luminance, target);
+  if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
+      eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
+      target && target->has_luminance && target->max_lum > 0.0f &&
+      luminance.ref > 0.0f)
+    CLUTTER_COLOR_STATE_PARAMS (state)->output_headroom =
+      target->max_lum / luminance.ref;
+
+  return state;
+}
+
+float
+clutter_color_state_params_get_output_headroom (ClutterColorStateParams *params)
+{
+  return params->output_headroom;
 }
 
 static gboolean

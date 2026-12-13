@@ -316,6 +316,18 @@ static const char curve_1d_source[] =
   "               texture (tex, vec2 (color.a + xoff, 0.75 + yoff)).r);\n"
   "}\n";
 
+/* Keep in sync with clutter_color_op_tone_map_do_transform(). */
+static const char tone_map_source[] =
+  "vec4 tone_map (vec4 color, vec3 params)\n"
+  "{\n"
+  "  float peak = max (color.r, max (color.g, color.b));\n"
+  "  if (peak <= params.x)\n"
+  "    return color;\n"
+  "  float delta = peak - params.x;\n"
+  "  float mapped = params.x + delta / (1.0 + params.y * delta);\n"
+  "  return vec4 (color.rgb * (min (mapped, params.z) / peak), color.a);\n"
+  "}\n";
+
 static const char multiply_source[] =
   "vec3 multiply (vec3 color, float value)\n"
   "{\n"
@@ -624,6 +636,33 @@ update_ycbcr_matrix_state (ClutterColorOp *op,
 }
 
 static char *
+get_tone_map_declarations (ClutterColorOp *op,
+                           size_t          op_id)
+{
+  return g_strdup_printf ("uniform vec3 tone_map_params_%zu;\n", op_id);
+}
+
+static char *
+get_tone_map_invocation (ClutterColorOp *op,
+                         size_t          op_id)
+{
+  return g_strdup_printf ("tone_map (color, tone_map_params_%zu)", op_id);
+}
+
+static void
+update_tone_map_state (ClutterColorOp *op,
+                       size_t          op_id,
+                       CoglPipeline   *pipeline)
+{
+  g_autofree char *name = g_strdup_printf ("tone_map_params_%zu", op_id);
+  int location = cogl_pipeline_get_uniform_location (pipeline, name);
+  float params[3];
+
+  clutter_color_op_tone_map_get_params (op, params);
+  cogl_pipeline_set_uniform_float (pipeline, location, 3, 1, params);
+}
+
+static char *
 get_multiply_declarations (ClutterColorOp *op,
                            size_t          op_id)
 {
@@ -737,6 +776,13 @@ static const ShaderOpInfo shader_op_infos[] = {
     .get_declarations = get_matrix_declarations,
     .get_invocation = get_matrix_invocation,
     .update_state = update_ycbcr_matrix_state,
+  },
+  {
+    .get_type = clutter_color_op_tone_map_get_type,
+    .shader_source = tone_map_source,
+    .get_declarations = get_tone_map_declarations,
+    .get_invocation = get_tone_map_invocation,
+    .update_state = update_tone_map_state,
   },
   {
     .get_type = clutter_color_op_multiply_get_type,

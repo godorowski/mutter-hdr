@@ -998,6 +998,58 @@ add_from_linear_bt2020_ops (ClutterColorPipeline *pipeline,
 }
 
 static void
+add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
+                         ClutterColorState    *source,
+                         ClutterColorState    *target)
+{
+  ClutterColorStateParams *params;
+  const ClutterColorMasteringMetadata *metadata;
+  const ClutterLuminance *lum;
+  const ClutterEOTF *eotf;
+  float headroom, source_peak, target_peak;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (source) ||
+      !CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  headroom = clutter_color_state_params_get_output_headroom (
+    CLUTTER_COLOR_STATE_PARAMS (target));
+  if (headroom <= 0.0f)
+    return;
+
+  params = CLUTTER_COLOR_STATE_PARAMS (source);
+  eotf = clutter_color_state_params_get_eotf (params);
+  if (eotf->type != CLUTTER_EOTF_TYPE_NAMED ||
+      (eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_PQ &&
+       eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_LINEAR))
+    return;
+
+  /* Never infer a content peak from the 10,000 nit PQ encoding ceiling.
+   * In particular, leave application-calibrated Windows surfaces alone. */
+  metadata = clutter_color_state_params_get_mastering_metadata (params);
+  if (metadata->has_max_cll && metadata->max_cll > 0.0f &&
+      metadata->max_cll <= 10000.0f)
+    source_peak = metadata->max_cll;
+  else if (metadata->has_luminance && metadata->max_lum > 0.0f &&
+           metadata->max_lum <= 10000.0f)
+    source_peak = metadata->max_lum;
+  else
+    return;
+
+  /* Express the target in source nits before the independent reference
+   * white scaling step. The ratio survives both blending encodings. */
+  lum = clutter_color_state_get_luminance (source);
+  target_peak = headroom * lum->ref;
+  if (target_peak <= 0.0f || source_peak <= target_peak)
+    return;
+
+  clutter_color_pipeline_take_op (
+    pipeline, clutter_color_op_tone_map_new (source_peak / lum->max,
+                                            target_peak / lum->max,
+                                            lum->ref / lum->max));
+}
+
+static void
 add_luminance_mapping_op (ClutterColorPipeline *pipeline,
                           ClutterColorState    *source_color_state,
                           ClutterColorState    *target_color_state)
@@ -1038,6 +1090,7 @@ build_transform_pipeline (ClutterColorPipeline            *pipeline,
     {
       /* source → linear BT.2020 D65 → target */
       add_to_linear_bt2020_ops (pipeline, source_color_state);
+      add_hdr_tone_mapping_op (pipeline, source_color_state, target_color_state);
       add_luminance_mapping_op (pipeline, source_color_state, target_color_state);
       add_from_linear_bt2020_ops (pipeline, target_color_state);
     }

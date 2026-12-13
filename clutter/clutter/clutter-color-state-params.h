@@ -64,6 +64,15 @@ ClutterColorState * clutter_color_state_params_new_with_mastering (ClutterContex
                                                                    const ClutterColorMasteringMetadata *mastering);
 
 CLUTTER_EXPORT
+ClutterColorState * clutter_color_state_params_new_for_output (ClutterContext                      *context,
+                                                               ClutterColorimetry                   colorimetry,
+                                                               ClutterEOTF                          eotf,
+                                                               ClutterLuminance                     luminance,
+                                                               const ClutterColorMasteringMetadata *target);
+
+float clutter_color_state_params_get_output_headroom (ClutterColorStateParams *params);
+
+CLUTTER_EXPORT
 ClutterColorState * clutter_color_state_params_new_from_cicp (ClutterContext     *context,
                                                               const ClutterCicp  *cicp,
                                                               GError            **error);

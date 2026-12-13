@@ -192,6 +192,17 @@ G_DECLARE_FINAL_TYPE (ClutterColorOpMatrix4x4,
 CLUTTER_EXPORT
 ClutterColorOp * clutter_color_op_matrix_4x4_new (graphene_matrix_t *matrix);
 
+#define CLUTTER_TYPE_COLOR_OP_TONE_MAP (clutter_color_op_tone_map_get_type ())
+G_DECLARE_FINAL_TYPE (ClutterColorOpToneMap, clutter_color_op_tone_map,
+                      CLUTTER, COLOR_OP_TONE_MAP, ClutterColorOp)
+
+ClutterColorOp * clutter_color_op_tone_map_new (float source_peak,
+                                                float target_peak,
+                                                float reference_white);
+
+void clutter_color_op_tone_map_get_params (ClutterColorOp *op,
+                                           float           params[3]);
+
 #define CLUTTER_TYPE_COLOR_OP_MULTIPLY (clutter_color_op_multiply_get_type ())
 CLUTTER_EXPORT
 G_DECLARE_FINAL_TYPE (ClutterColorOpMultiply,
