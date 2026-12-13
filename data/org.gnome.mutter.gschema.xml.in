@@ -119,6 +119,19 @@
       </description>
     </key>
 
+    <key name="hdr-profiles" type="a(sssss(ddd)adadai)">
+      <default>[]</default>
+      <summary>Per-monitor HDR display profiles</summary>
+      <description>
+        Each entry stores connector, vendor, product, serial, profile name,
+        minimum, peak and full-frame luminance in cd/m², measured RGB and
+        white xy pairs, an optional row-major XYZ correction matrix and
+        optional planar PQ correction curves as signed 16.16 values.
+        The HDR calibration tool imports these from MHC2 display profiles.
+        Manual brightness overrides take priority. SDR profiles are separate.
+      </description>
+    </key>
+
     <key name="hdr-calibration" type="a(ssssuu)">
       <default>[]</default>
       <summary>Per-monitor HDR calibration</summary>
@@ -126,7 +139,7 @@
         Each entry contains the connector, vendor, product, serial number,
         peak brightness and reference white at 100% brightness. Luminances
         are in cd/m². Reference white must be positive and may not exceed
-        peak brightness. Remove an entry to restore automatic detection.
+        peak brightness. Remove an entry to restore profile or display values.
         These settings apply only to HDR outputs.
       </description>
     </key>
