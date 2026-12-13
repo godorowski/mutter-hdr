@@ -1919,28 +1919,6 @@ create_windows_description (struct wl_client   *client,
   struct wl_resource *description;
   MetaWaylandImageDescription *image_desc;
   g_autoptr (ClutterColorState) state = NULL;
-  ClutterColorimetry colorimetry = {
-    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
-    .colorspace = is_scrgb ? CLUTTER_COLORSPACE_SRGB : CLUTTER_COLORSPACE_BT2020,
-  };
-  ClutterEOTF eotf = {
-    .type = CLUTTER_EOTF_TYPE_NAMED,
-    .tf_name = is_scrgb ? CLUTTER_TRANSFER_FUNCTION_LINEAR :
-                          CLUTTER_TRANSFER_FUNCTION_PQ,
-  };
-  /* Windows scRGB 1.0 is 80 nits. Its reference white is unknown,
-   * so use the protocol's 203 nit assumption for both encodings.
-   * Neither encoding specifies a mastering peak. */
-  ClutterLuminance luminance = {
-    .type = CLUTTER_LUMINANCE_TYPE_EXPLICIT,
-    .min = 0.0f,
-    .max = is_scrgb ? 80.0f : 10000.0f,
-    .ref = 203.0f,
-  };
-  ClutterColorMasteringMetadata mastering = {
-    .has_primaries = TRUE,
-    .primaries = *clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_BT2020),
-  };
 
   description = wl_resource_create (client, &wp_image_description_v1_interface,
                                     wl_resource_get_version (resource), id);
@@ -1950,8 +1928,8 @@ create_windows_description (struct wl_client   *client,
       return;
     }
 
-  state = clutter_color_state_params_new_with_mastering (
-    get_clutter_context (manager), colorimetry, eotf, luminance, &mastering);
+  state = clutter_color_state_params_new_for_windows (get_clutter_context (manager),
+                                                       is_scrgb);
   image_desc = meta_wayland_image_description_new (manager, description);
   wl_resource_set_implementation (description,
                                   &meta_wayland_image_description_interface,
