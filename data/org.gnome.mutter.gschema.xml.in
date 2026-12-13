@@ -119,6 +119,17 @@
       </description>
     </key>
 
+    <key name="hdr-rendering" type="a(ssssbu)">
+      <default>[]</default>
+      <summary>Per-monitor HDR rendering preferences</summary>
+      <description>
+        Each entry stores connector, vendor, product, serial, whether to
+        preserve absolute brightness for predefined Windows HDR surfaces,
+        and SDR color intensity in percent (0 to 150, default 100).
+        These preferences apply only to HDR outputs.
+      </description>
+    </key>
+
     <key name="hdr-profiles" type="a(sssss(ddd)adadai)">
       <default>[]</default>
       <summary>Per-monitor HDR display profiles</summary>
