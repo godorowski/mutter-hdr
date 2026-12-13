@@ -22,6 +22,7 @@
 #include <glib.h>
 
 #include "backends/edid.h"
+#include "backends/meta-color-device.h"
 
 /* GSM 23507, DisplayHDR certified */
 unsigned char edid_blob[] = {
@@ -61,6 +62,43 @@ unsigned char edid_blob[] = {
 unsigned int edid_blob_len = 384;
 
 
+static void
+test_hdr_targets (void)
+{
+  MetaEdidInfo info = { 0 };
+  ClutterColorMasteringMetadata target, previous;
+  struct di_hdr_static_metadata *hdr = &info.hdr_static_metadata;
+
+  hdr->desired_content_max_luminance = 600.0f;
+  hdr->desired_content_min_luminance = 0.005f;
+  hdr->desired_content_max_frame_avg_luminance = 250.0f;
+  meta_color_device_get_hdr_target (&info, &target);
+  g_assert_true (target.has_luminance);
+  g_assert_cmpfloat (target.max_lum, ==, 600.0f);
+  g_assert_cmpfloat (target.min_lum, ==, 0.005f);
+  g_assert_true (target.has_max_cll);
+  g_assert_cmpfloat (target.max_cll, ==, 600.0f);
+  g_assert_true (target.has_max_fall);
+  g_assert_cmpfloat (target.max_fall, ==, 250.0f);
+
+  previous = target;
+  hdr->desired_content_max_luminance = 610.0f;
+  meta_color_device_get_hdr_target (&info, &target);
+  g_assert_false (clutter_mastering_metadata_equal (&previous, &target));
+
+  hdr->desired_content_min_luminance = 700.0f;
+  hdr->desired_content_max_frame_avg_luminance = 800.0f;
+  meta_color_device_get_hdr_target (&info, &target);
+  g_assert_cmpfloat (target.min_lum, ==, 0.0f);
+  g_assert_false (target.has_max_fall);
+
+  hdr->desired_content_max_luminance = 0.0f;
+  meta_color_device_get_hdr_target (&info, &target);
+  g_assert_false (target.has_luminance);
+  g_assert_false (target.has_max_cll);
+  g_assert_false (target.has_max_fall);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -78,4 +116,15 @@ main (int    argc,
   g_assert_true (edid_info->hdr_static_metadata.pq);
   g_assert_true (edid_info->colorimetry.bt2020_rgb);
   g_assert_true (edid_info->colorimetry.bt2020_ycc);
+
+  test_hdr_targets ();
+
+  /* The default color primaries feed the HDR mastering display metadata
+   * reported to clients via the color-management protocol. */
+  g_assert_true (edid_info->default_color_primaries.has_primaries);
+  g_assert_true (edid_info->default_color_primaries.has_default_white_point);
+  g_assert_cmpfloat (edid_info->default_color_primaries.primary[0].x, >, 0.0f);
+  g_assert_cmpfloat (edid_info->default_color_primaries.primary[0].y, >, 0.0f);
+  g_assert_cmpfloat (edid_info->hdr_static_metadata.desired_content_min_luminance,
+                     >=, 0.0f);
 }
