@@ -906,10 +906,11 @@ color_pipeline_vs_color_state_shader (void)
 }
 
 static ClutterColorState *
-create_hdr_state (gboolean output,
-                  float    peak,
-                  float    max_cll,
-                  float    reference)
+create_hdr_state_full (gboolean                output,
+                       float                   peak,
+                       float                   max_cll,
+                       float                   reference,
+                       const ClutterPrimaries *primaries)
 {
   ClutterContext *context = clutter_test_get_context ();
   ClutterColorimetry colorimetry = {
@@ -932,12 +933,27 @@ create_hdr_state (gboolean output,
     .max_cll = max_cll,
   };
 
+  if (primaries)
+    {
+      metadata.has_primaries = TRUE;
+      metadata.primaries = *primaries;
+    }
+
   if (output)
     return clutter_color_state_params_new_for_output (context, colorimetry,
                                                        eotf, lum, &metadata);
   else
     return clutter_color_state_params_new_with_mastering (context, colorimetry,
                                                            eotf, lum, &metadata);
+}
+
+static ClutterColorState *
+create_hdr_state (gboolean output,
+                  float    peak,
+                  float    max_cll,
+                  float    reference)
+{
+  return create_hdr_state_full (output, peak, max_cll, reference, NULL);
 }
 
 static ClutterColorPipeline *
@@ -1036,11 +1052,239 @@ test_hdr_peak_selection (void)
 }
 
 static void
+test_hdr_gamut (void)
+{
+  /* Reference values in nits from a double precision RGB -> XYZ ->
+   * panel calculation, using the D65 xy coordinates of each space. */
+  const struct {
+    float input[3];
+    float srgb[3];
+    float p3[3];
+  } cases[] = {
+    { { 100, 0, 0 }, { 76.2864f, 8.4492f, 8.4492f }, { 85.3219f, 5.2298f, 5.2298f } },
+    { { 0, 100, 0 }, { 31.4797f, 85.0493f, 31.4797f }, { 19.9252f, 90.5369f, 19.9252f } },
+    { { 0, 0, 100 }, { 3.2691f, 3.2691f, 48.1431f }, { 3.0166f, 3.0166f, 52.1480f } },
+    { { 600, 300, 300 }, { 495.4822f, 337.2397f, 337.2397f }, { 529.6904f, 325.0513f, 325.0513f } },
+    { { 100, 80, 40 }, { 100, 80, 40 }, { 100, 80, 40 } },
+    { { 203, 203, 203 }, { 203, 203, 203 }, { 203, 203, 203 } },
+    { { 1000, 1000, 1000 }, { 1000, 1000, 1000 }, { 1000, 1000, 1000 } },
+  };
+  const ClutterColorspace spaces[] = { CLUTTER_COLORSPACE_SRGB, CLUTTER_COLORSPACE_P3 };
+  g_autoptr (ClutterColorState) source = create_hdr_state (FALSE, 0, 0, 203);
+
+  for (int i = 0; i < G_N_ELEMENTS (spaces); i++)
+    {
+      const ClutterPrimaries *p = clutter_colorspace_to_primaries (spaces[i]);
+      g_autoptr (ClutterColorState) target =
+        create_hdr_state_full (TRUE, 600, 0, 203, p);
+      g_autoptr (ClutterColorState) blend = clutter_color_state_get_blending (target, FALSE);
+      g_autoptr (ClutterColorState) linear = clutter_color_state_get_blending (target, TRUE);
+      ClutterColorState *buffers[] = { NULL, blend, linear };
+
+      for (int j = 0; j < G_N_ELEMENTS (cases); j++)
+        {
+          const float *expected = i == 0 ? cases[j].srgb : cases[j].p3;
+
+          for (int k = 0; k < G_N_ELEMENTS (buffers); k++)
+            {
+              float pixel[4] = { 0, 0, 0, 1 };
+
+              for (int c = 0; c < 3; c++)
+                pixel[c] = encode_pq (cases[j].input[c]);
+
+              if (buffers[k])
+                clutter_color_pipeline_do_transform (
+                  get_test_pipeline (source, buffers[k]), pixel, 1);
+
+              clutter_color_pipeline_do_transform (
+                get_test_pipeline (buffers[k] ? buffers[k] : source, target),
+                pixel, 1);
+
+              for (int c = 0; c < 3; c++)
+                g_assert_cmpfloat_with_epsilon (pixel[c], encode_pq (expected[c]),
+                                                0.0003f);
+              g_assert_cmpfloat (pixel[3], ==, 1.0f);
+            }
+        }
+    }
+}
+
+static void
+test_hdr_gamut_fallback (void)
+{
+  const ClutterPrimaries *p3 = clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_P3);
+  ClutterPrimaries invalid[] = { *p3, *p3, *p3, *p3 };
+  g_autoptr (ClutterColorState) source = create_hdr_state (FALSE, 0, 0, 203);
+  g_autoptr (ClutterColorState) mastering =
+    create_hdr_state_full (FALSE, 0, 0, 203, p3);
+  g_autoptr (ClutterColorState) panel =
+    create_hdr_state_full (TRUE, 0, 0, 203, p3);
+  g_autoptr (ClutterColorState) unknown =
+    create_hdr_state (TRUE, 600, 0, 203);
+  float pq = encode_pq (100);
+  float baseline[] = { pq, 0, 0, 1 };
+  float pixel[] = { pq, 0, 0, 1 };
+
+  /* Panel gamut is independent of peak metadata. A client's matching
+   * mastering primaries must never turn it into a display transform. */
+  g_assert_false (clutter_color_state_equals (panel, mastering));
+  clutter_color_pipeline_do_transform (get_test_pipeline (source, mastering),
+                                       pixel, 1);
+  g_assert_cmpfloat_with_epsilon (pixel[0], pq, 0.0002f);
+  clutter_color_pipeline_do_transform (get_test_pipeline (source, panel),
+                                       pixel, 1);
+  g_assert_cmpfloat_with_epsilon (pixel[0], encode_pq (85.3219), 0.0003f);
+
+  /* Compare against the normal PQ round trip, including its rounding
+   * near zero, rather than assuming exact cancellation of two matrices. */
+  clutter_color_pipeline_do_transform (get_test_pipeline (source, unknown),
+                                       baseline, 1);
+  invalid[0].w_y = 0.0f;
+  invalid[1].r_x = invalid[1].g_x;
+  invalid[1].r_y = invalid[1].g_y;
+  invalid[2].w_x = 0.01f;
+  invalid[3].b_y = NAN;
+  for (int i = 0; i < G_N_ELEMENTS (invalid); i++)
+    {
+      g_autoptr (ClutterColorState) bad =
+        create_hdr_state_full (TRUE, 600, 0, 203, &invalid[i]);
+      float sample[] = { pq, 0, 0, 1 };
+
+      clutter_color_pipeline_do_transform (get_test_pipeline (source, bad),
+                                           sample, 1);
+      for (int c = 0; c < 4; c++)
+        g_assert_cmpfloat (sample[c], ==, baseline[c]);
+    }
+}
+
+static void
+test_hdr_sdr_capture (void)
+{
+  ClutterContext *context = clutter_test_get_context ();
+  g_autoptr (ClutterColorState) pq = create_hdr_state (FALSE, 0, 0, 203);
+  g_autoptr (ClutterColorState) tagged = create_hdr_state (FALSE, 4000, 0, 203);
+  g_autoptr (ClutterColorState) scrgb =
+    clutter_color_state_params_new_full (context, CLUTTER_COLORSPACE_SRGB,
+                                         CLUTTER_TRANSFER_FUNCTION_LINEAR,
+                                         NULL, -1, 0, 80, 203, -1);
+  g_autoptr (ClutterColorState) sdr =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_SRGB,
+                                    CLUTTER_TRANSFER_FUNCTION_GAMMA22);
+  g_autoptr (ClutterColorState) capture =
+    clutter_color_state_params_new_for_sdr_capture (context);
+  g_autoptr (ClutterColorState) linear = clutter_color_state_get_blending (capture, TRUE);
+  const float levels[] = { 1, 80, 203, 400, 1000, 4000 };
+  const float desktop[][4] = { { 1, 1, 1, 1 }, { 0.6f, 0.3f, 0.2f, 1 } };
+  ClutterColorState *sources[] = { pq, scrgb, tagged };
+  float ui[G_N_ELEMENTS (desktop)][4];
+  float red[] = { encode_pq (400), 0, 0, 1 };
+
+  g_assert_false (clutter_color_state_equals (sdr, capture));
+  for (int i = 0; i < G_N_ELEMENTS (sources); i++)
+    {
+      float last = -1.0f;
+
+      for (int j = 0; j < G_N_ELEMENTS (levels); j++)
+        {
+          float signal = sources[i] == scrgb ? levels[j] / 80 : encode_pq (levels[j]);
+          float sample[] = { signal, signal, signal, 1 };
+          float via_linear[] = { signal, signal, signal, 1 };
+
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (sources[i], capture), sample, 1);
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (sources[i], linear), via_linear, 1);
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (linear, capture), via_linear, 1);
+          g_assert_cmpfloat (sample[0], >, last);
+          last = sample[0];
+          for (int c = 0; c < 3; c++)
+            {
+              g_assert_cmpfloat (sample[c], <=, 1.0003f);
+              g_assert_cmpfloat_with_epsilon (sample[c], via_linear[c], 0.0003f);
+              if (levels[j] <= 80)
+                g_assert_cmpfloat_with_epsilon (sample[c],
+                                                powf (levels[j] / 203, 1.0f / 2.2f),
+                                                0.0003f);
+            }
+        }
+      if (sources[i] == tagged)
+        g_assert_cmpfloat_with_epsilon (last, 1.0f, 0.0003f);
+      else
+        g_assert_cmpfloat (last, <, 1.0f);
+    }
+
+  /* Colorful HDR is fitted to the recording gamut. SDR desktop levels
+   * are unchanged, including full white. */
+  clutter_color_pipeline_do_transform (get_test_pipeline (pq, capture), red, 1);
+  g_assert_cmpfloat (red[0], >, red[1]);
+  for (int c = 0; c < 3; c++)
+    {
+      g_assert_cmpfloat (red[c], >=, -0.001f);
+      g_assert_cmpfloat (red[c], <=, 1.001f);
+    }
+  memcpy (ui, desktop, sizeof (ui));
+  clutter_color_pipeline_do_transform (get_test_pipeline (sdr, capture),
+                                       ui[0], G_N_ELEMENTS (ui));
+  for (int i = 0; i < G_N_ELEMENTS (ui); i++)
+    for (int c = 0; c < 4; c++)
+      g_assert_cmpfloat_with_epsilon (ui[i][c], desktop[i][c], 0.0003f);
+}
+
+static void
+test_hdr_white_point (void)
+{
+  const float scales[] = { 0.9f, 0.7f, 0.4f };
+  const float levels[] = { 1, 80, 203, 600 };
+  g_autoptr (ClutterColorState) source = create_hdr_state (FALSE, 0, 0, 203);
+  g_autoptr (ClutterColorState) output = create_hdr_state (TRUE, 600, 0, 203);
+  g_autoptr (ClutterColorState) warm =
+    clutter_color_state_params_with_output_scales (
+      CLUTTER_COLOR_STATE_PARAMS (output), scales);
+
+  g_assert_false (clutter_color_state_equals (warm, output));
+  for (int i = 0; i < 2; i++)
+    {
+      g_autoptr (ClutterColorState) blend = clutter_color_state_get_blending (output, i);
+      g_autoptr (ClutterColorState) warm_blend = clutter_color_state_get_blending (warm, i);
+
+      g_assert_true (clutter_color_state_equals (blend, warm_blend));
+      for (int j = 0; j < G_N_ELEMENTS (levels); j++)
+        {
+          float pq = encode_pq (levels[j]);
+          float sample[] = { pq, pq, pq, 1 };
+
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (source, warm_blend), sample, 1);
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (warm_blend, warm), sample, 1);
+
+          for (int c = 0; c < 3; c++)
+            g_assert_cmpfloat_with_epsilon (sample[c], encode_pq (levels[j] * scales[c]),
+                                            0.0003f);
+        }
+    }
+}
+
+static void
 test_hdr_shader (void)
 {
   CoglContext *ctx = clutter_backend_get_cogl_context (clutter_test_get_backend ());
   const CoglPixelFormat format = COGL_PIXEL_FORMAT_RGBA_FP_32323232_PRE;
-  const float peaks[] = { 600, 1000, 610 };
+  const float warm[] = { 0.9f, 0.7f, 0.4f };
+  const struct {
+    float peak;
+    const ClutterPrimaries *panel;
+    const float *scales;
+    float expected_red;
+  } cases[] = {
+    { 600, NULL, NULL, 600 },
+    { 1000, NULL, NULL, 1000 },
+    { 610, NULL, NULL, 610 },
+    { 600, clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_SRGB), NULL, 440.2088f },
+    { 600, clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_P3), NULL, 491.4338f },
+    { 600, NULL, warm, 540 },
+  };
   const float input[][4] = {
     { 0, 0, 0, 0 },
     { encode_pq (203), encode_pq (203), encode_pq (203), 1 },
@@ -1064,9 +1308,14 @@ test_hdr_shader (void)
   g_assert_true (cogl_framebuffer_allocate (fb, &error));
   cogl_framebuffer_orthographic (fb, 0, 0, width, 1, -1, 1);
 
-  for (int i = 0; i < G_N_ELEMENTS (peaks); i++)
+  for (int i = 0; i < G_N_ELEMENTS (cases); i++)
     {
-      g_autoptr (ClutterColorState) target = create_hdr_state (TRUE, peaks[i], 0, 203);
+      g_autoptr (ClutterColorState) output =
+        create_hdr_state_full (TRUE, cases[i].peak, 0, 203, cases[i].panel);
+      g_autoptr (ClutterColorState) target = cases[i].scales ?
+        clutter_color_state_params_with_output_scales (CLUTTER_COLOR_STATE_PARAMS (output),
+                                                       cases[i].scales) :
+        g_object_ref (output);
       g_autoptr (CoglPipeline) pipeline = cogl_pipeline_new (ctx);
       ClutterColorPipeline *cp = get_test_pipeline (source, target);
       float result[G_N_ELEMENTS (input)][4];
@@ -1084,9 +1333,21 @@ test_hdr_shader (void)
         for (int c = 0; c < 4; c++)
           g_assert_cmpfloat_with_epsilon (result[j][c], cpu[j][c], 0.0003f);
 
-      g_assert_cmpfloat_with_epsilon (result[2][0], encode_pq (peaks[i]), 0.0003f);
-      g_assert_cmpfloat_with_epsilon (result[2][1], encode_pq (peaks[i] / 4), 0.0003f);
-      g_assert_cmpfloat_with_epsilon (result[2][2], encode_pq (peaks[i] / 10), 0.0003f);
+      g_assert_cmpfloat_with_epsilon (result[2][0], encode_pq (cases[i].expected_red),
+                                      0.0003f);
+      if (!cases[i].panel)
+        {
+          float green = cases[i].peak / 4;
+          float blue = cases[i].peak / 10;
+
+          if (cases[i].scales)
+            {
+              green *= cases[i].scales[1];
+              blue *= cases[i].scales[2];
+            }
+          g_assert_cmpfloat_with_epsilon (result[2][1], encode_pq (green), 0.0003f);
+          g_assert_cmpfloat_with_epsilon (result[2][2], encode_pq (blue), 0.0003f);
+        }
       g_assert_cmpfloat (result[3][3], ==, 0.5f);
       for (int c = 0; c < 3; c++)
         g_assert_cmpfloat_with_epsilon (result[3][c] * 2, result[2][c], 0.0003f);
@@ -1094,6 +1355,10 @@ test_hdr_shader (void)
 }
 
 CLUTTER_TEST_SUITE (
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-sdr-capture", test_hdr_sdr_capture)
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-white-point", test_hdr_white_point)
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-gamut", test_hdr_gamut)
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-gamut-fallback", test_hdr_gamut_fallback)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-tone-mapping", test_hdr_tone_mapping)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-peak-selection", test_hdr_peak_selection)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-shader", test_hdr_shader)
