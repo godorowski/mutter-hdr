@@ -941,7 +941,7 @@ create_hdr_state_full (gboolean                output,
 
   if (output)
     return clutter_color_state_params_new_for_output (context, colorimetry,
-                                                       eotf, lum, &metadata);
+                                                       eotf, lum, &metadata, FALSE, 1.0f);
   else
     return clutter_color_state_params_new_with_mastering (context, colorimetry,
                                                            eotf, lum, &metadata);
@@ -1539,7 +1539,81 @@ test_hdr_output_profile (void)
   g_assert_cmpfloat_with_epsilon (result[1][2], 1.5f * q - 0.5f, 0.0003f);
 }
 
+static void
+test_hdr_rendering_preferences (void)
+{
+  ClutterContext *context = clutter_test_get_context ();
+  ClutterColorimetry bt2020 = {
+    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
+    .colorspace = CLUTTER_COLORSPACE_BT2020,
+  };
+  ClutterEOTF pq = {
+    .type = CLUTTER_EOTF_TYPE_NAMED,
+    .tf_name = CLUTTER_TRANSFER_FUNCTION_PQ,
+  };
+  ClutterLuminance lum = *clutter_eotf_get_default_luminance (pq);
+  ClutterColorMasteringMetadata metadata = { .has_luminance = TRUE, .max_lum = 600 };
+  g_autoptr (ClutterColorState) scrgb = clutter_color_state_params_new_for_windows (context, TRUE);
+  g_autoptr (ClutterColorState) winpq = clutter_color_state_params_new_for_windows (context, FALSE);
+  g_autoptr (ClutterColorState) video = create_hdr_state (FALSE, 0, 0, 203);
+  g_autoptr (ClutterColorState) sdr =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_SRGB,
+                                    CLUTTER_TRANSFER_FUNCTION_GAMMA22);
+  g_autoptr (ClutterColorState) target = NULL;
+  g_autoptr (ClutterColorState) normal = NULL;
+  ClutterColorState *sources[] = { scrgb, winpq, video, sdr };
+  float q = encode_pq (400);
+  const float input[][4] = {
+    { 5, 5, 5, 1 }, { q, q, q, 1 }, { q, q, q, 1 }, { 1, 0, 0, 1 },
+  };
+  const float expected[] = {
+    encode_pq (400), encode_pq (400), encode_pq (400.0 * 120 / 203), encode_pq (120 * 0.2126),
+  };
+
+  lum.ref = 120;
+  target = clutter_color_state_params_new_for_output (context, bt2020, pq, lum, &metadata, TRUE, 0);
+  normal = clutter_color_state_params_new_for_output (context, bt2020, pq, lum, &metadata, FALSE, 1);
+  g_assert_false (clutter_color_state_equals (target, normal));
+
+  for (int i = 0; i < G_N_ELEMENTS (input); i++)
+    {
+      float result[1][4];
+
+      check_shader_pixels (sources[i], target, &input[i], result, 1);
+      for (int c = 0; c < 3; c++)
+        g_assert_cmpfloat_with_epsilon (result[0][c], expected[i], 0.0004f);
+
+      for (int linear = 0; linear <= 1; linear++)
+        {
+          g_autoptr (ClutterColorState) blend =
+            clutter_color_state_get_blending (target, linear);
+          float tmp[1][4];
+
+          check_shader_pixels (sources[i], blend, &input[i], tmp, 1);
+          check_shader_pixels (blend, target, tmp, result, 1);
+          for (int c = 0; c < 3; c++)
+            g_assert_cmpfloat_with_epsilon (result[0][c], expected[i], 0.0004f);
+        }
+    }
+
+  /* Automatic mode follows reference white. Preserve negative scRGB
+   * components until the BT.2020 transform has brought them in gamut. */
+  {
+    float result[1][4];
+    const float wide[][4] = { { -0.1f, 0.8f, 0.25f, 1 } };
+
+    check_shader_pixels (scrgb, normal, input, result, 1);
+    g_assert_cmpfloat_with_epsilon (result[0][0], expected[2], 0.0003f);
+    check_shader_pixels (scrgb, target, wide, result, 1);
+    g_assert_cmpfloat_with_epsilon (result[0][0],
+                                    encode_pq (80 * (-0.1 * 0.627404 +
+                                                     0.8 * 0.329283 +
+                                                     0.25 * 0.043313)), 0.0004f);
+  }
+}
+
 CLUTTER_TEST_SUITE (
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-rendering", test_hdr_rendering_preferences)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-output-profile", test_hdr_output_profile)
   CLUTTER_TEST_UNIT ("/color-state-transform/hlg-reference", test_hlg_reference)
   CLUTTER_TEST_UNIT ("/color-state-transform/hlg-destinations", test_hlg_destinations)
