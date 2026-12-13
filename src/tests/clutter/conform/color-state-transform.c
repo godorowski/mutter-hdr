@@ -1267,10 +1267,47 @@ test_hdr_white_point (void)
 }
 
 static void
-test_hdr_shader (void)
+check_shader_pixels (ClutterColorState *source,
+                     ClutterColorState *target,
+                     const float        input[][4],
+                     float              result[][4],
+                     int                width)
 {
   CoglContext *ctx = clutter_backend_get_cogl_context (clutter_test_get_backend ());
   const CoglPixelFormat format = COGL_PIXEL_FORMAT_RGBA_FP_32323232_PRE;
+  ClutterColorPipeline *cp = get_test_pipeline (source, target);
+  g_autoptr (CoglPipeline) pipeline = cogl_pipeline_new (ctx);
+  g_autofree float *cpu = g_memdup2 (input, width * sizeof (input[0]));
+  g_autoptr (CoglTexture) src = NULL;
+  g_autoptr (CoglTexture) dst = NULL;
+  g_autoptr (CoglOffscreen) offscreen = NULL;
+  g_autoptr (GError) error = NULL;
+  CoglFramebuffer *fb;
+
+  src = cogl_texture_2d_new_from_data (ctx, width, 1, format, 0,
+                                       (const uint8_t *) input, &error);
+  g_assert_no_error (error);
+  dst = cogl_texture_2d_new_with_format (ctx, width, 1, format);
+  offscreen = cogl_offscreen_new_with_texture (dst);
+  fb = COGL_FRAMEBUFFER (offscreen);
+  g_assert_true (cogl_framebuffer_allocate (fb, &error));
+  cogl_framebuffer_orthographic (fb, 0, 0, width, 1, -1, 1);
+
+  clutter_color_pipeline_do_transform (cp, cpu, width);
+  cogl_pipeline_set_layer_texture (pipeline, 0, src);
+  cogl_pipeline_set_blend (pipeline, "RGBA=ADD(SRC_COLOR, 0)", NULL);
+  clutter_color_pipeline_shader_add_transform (cp, pipeline);
+  cogl_framebuffer_draw_rectangle (fb, pipeline, 0, 0, width, 1);
+  cogl_framebuffer_read_pixels (fb, 0, 0, width, 1, format, (uint8_t *) result);
+
+  for (int j = 0; j < width; j++)
+    for (int c = 0; c < 4; c++)
+      g_assert_cmpfloat_with_epsilon (result[j][c], cpu[4 * j + c], 0.0003f);
+}
+
+static void
+test_hdr_shader (void)
+{
   const float warm[] = { 0.9f, 0.7f, 0.4f };
   const struct {
     float peak;
@@ -1293,20 +1330,6 @@ test_hdr_shader (void)
   };
   int width = G_N_ELEMENTS (input);
   g_autoptr (ClutterColorState) source = create_hdr_state (FALSE, 4000, 0, 203);
-  g_autoptr (CoglTexture) src = NULL;
-  g_autoptr (CoglTexture) dst = NULL;
-  g_autoptr (CoglOffscreen) offscreen = NULL;
-  g_autoptr (GError) error = NULL;
-  CoglFramebuffer *fb;
-
-  src = cogl_texture_2d_new_from_data (ctx, width, 1, format, 0,
-                                       (const uint8_t *) input, &error);
-  g_assert_no_error (error);
-  dst = cogl_texture_2d_new_with_format (ctx, width, 1, format);
-  offscreen = cogl_offscreen_new_with_texture (dst);
-  fb = COGL_FRAMEBUFFER (offscreen);
-  g_assert_true (cogl_framebuffer_allocate (fb, &error));
-  cogl_framebuffer_orthographic (fb, 0, 0, width, 1, -1, 1);
 
   for (int i = 0; i < G_N_ELEMENTS (cases); i++)
     {
@@ -1316,23 +1339,9 @@ test_hdr_shader (void)
         clutter_color_state_params_with_output_scales (CLUTTER_COLOR_STATE_PARAMS (output),
                                                        cases[i].scales) :
         g_object_ref (output);
-      g_autoptr (CoglPipeline) pipeline = cogl_pipeline_new (ctx);
-      ClutterColorPipeline *cp = get_test_pipeline (source, target);
       float result[G_N_ELEMENTS (input)][4];
-      float cpu[G_N_ELEMENTS (input)][4];
 
-      memcpy (cpu, input, sizeof (input));
-      clutter_color_pipeline_do_transform (cp, cpu[0], width);
-      cogl_pipeline_set_layer_texture (pipeline, 0, src);
-      cogl_pipeline_set_blend (pipeline, "RGBA=ADD(SRC_COLOR, 0)", NULL);
-      clutter_color_pipeline_shader_add_transform (cp, pipeline);
-      cogl_framebuffer_draw_rectangle (fb, pipeline, 0, 0, width, 1);
-      cogl_framebuffer_read_pixels (fb, 0, 0, width, 1, format, (uint8_t *) result);
-
-      for (int j = 0; j < width; j++)
-        for (int c = 0; c < 4; c++)
-          g_assert_cmpfloat_with_epsilon (result[j][c], cpu[j][c], 0.0003f);
-
+      check_shader_pixels (source, target, input, result, width);
       g_assert_cmpfloat_with_epsilon (result[2][0], encode_pq (cases[i].expected_red),
                                       0.0003f);
       if (!cases[i].panel)
@@ -1354,7 +1363,119 @@ test_hdr_shader (void)
     }
 }
 
+static void
+test_hlg_reference (void)
+{
+  ClutterContext *context = clutter_test_get_context ();
+  const ClutterCicp cicp = {
+    .primaries = CLUTTER_CICP_PRIMARIES_BT2020,
+    .transfer = CLUTTER_CICP_TRANSFER_HLG,
+    .video_full_range_flag = 1,
+  };
+  g_autoptr (GError) error = NULL;
+  g_autoptr (ClutterColorState) hlg =
+    clutter_color_state_params_new_from_cicp (context, &cicp, &error);
+  g_autoptr (ClutterColorState) pq = create_hdr_state (TRUE, 1000, 0, 203);
+  const float input[][4] = {
+    { 0, 0, 0, 0 },
+    { 0, 0, 0, 1 },
+    { 0.25f, 0.25f, 0.25f, 1 },
+    { 0.5f, 0.5f, 0.5f, 1 },
+    { 0.75f, 0.75f, 0.75f, 1 },
+    { 1, 1, 1, 1 },
+    { 0.75f, 0.5f, 0.25f, 1 },
+    { 0.375f, 0.25f, 0.125f, 0.5f },
+  };
+  /* BT.2100-2 Table 5 at 1000 cd/m² with zero black lift. The last
+   * two samples use one shared scene luminance across RGB. */
+  const double neutral[] = { 0, 0, 9.605291, 50.697028, 203.152145, 1000 };
+  const double mixed[] = { 175.460037, 55.183909, 13.795977 };
+  float encoded[G_N_ELEMENTS (input)][4];
+  float decoded[G_N_ELEMENTS (input)][4];
+
+  g_assert_no_error (error);
+  g_assert_cmpint (clutter_color_state_required_format (hlg), ==,
+                   CLUTTER_ENCODING_REQUIRED_FORMAT_UINT10);
+  check_shader_pixels (hlg, pq, input, encoded, G_N_ELEMENTS (input));
+  for (int i = 0; i < G_N_ELEMENTS (input); i++)
+    {
+      g_assert_cmpfloat (encoded[i][3], ==, input[i][3]);
+      for (int c = 0; c < 3; c++)
+        {
+          double nits = i < G_N_ELEMENTS (neutral) ? neutral[i] : mixed[c];
+
+          g_assert_cmpfloat_with_epsilon (encoded[i][c],
+                                          encode_pq (nits) * input[i][3],
+                                          0.0003f);
+        }
+    }
+
+  check_shader_pixels (pq, hlg, encoded, decoded, G_N_ELEMENTS (input));
+  for (int i = 0; i < G_N_ELEMENTS (input); i++)
+    for (int c = 0; c < 4; c++)
+      g_assert_cmpfloat_with_epsilon (decoded[i][c], input[i][c], 0.0003f);
+}
+
+static void
+test_hlg_destinations (void)
+{
+  ClutterContext *context = clutter_test_get_context ();
+  g_autoptr (ClutterColorState) hlg =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_BT2020,
+                                    CLUTTER_TRANSFER_FUNCTION_HLG);
+  g_autoptr (ClutterColorState) low = create_hdr_state (TRUE, 600, 0, 203);
+  g_autoptr (ClutterColorState) high = create_hdr_state (TRUE, 1200, 0, 203);
+  g_autoptr (ClutterColorState) unknown = create_hdr_state (TRUE, 0, 0, 203);
+  g_autoptr (ClutterColorState) sdr =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_SRGB,
+                                    CLUTTER_TRANSFER_FUNCTION_GAMMA22);
+  g_autoptr (ClutterColorState) stream =
+    clutter_color_state_params_new_for_sdr_capture (context);
+  ClutterColorState *targets[] = { low, high, unknown, sdr, stream };
+  const float peaks[] = { encode_pq (600), encode_pq (1000),
+                          encode_pq (1000), 1.0f, 1.0f };
+  float ramp[1024][4];
+  float direct[1024][4];
+  float blended[1024][4];
+
+  for (int i = 0; i < G_N_ELEMENTS (ramp); i++)
+    {
+      float x = i / 1023.0f;
+
+      ramp[i][0] = ramp[i][1] = ramp[i][2] = x;
+      ramp[i][3] = 1.0f;
+    }
+
+  for (int t = 0; t < G_N_ELEMENTS (targets); t++)
+    {
+      ClutterColorState *target = targets[t];
+
+      check_shader_pixels (hlg, target, ramp, direct, G_N_ELEMENTS (ramp));
+      g_assert_cmpfloat_with_epsilon (direct[0][0], 0.0f, 0.0001f);
+      g_assert_cmpfloat_with_epsilon (direct[1023][0], peaks[t], 0.0003f);
+      for (int i = 1; i < G_N_ELEMENTS (ramp); i++)
+        g_assert_cmpfloat (direct[i][0], >, direct[i - 1][0]);
+
+      for (int linear = 0; linear <= 1; linear++)
+        {
+          g_autoptr (ClutterColorState) blend =
+            clutter_color_state_get_blending (target, linear);
+
+          memcpy (blended, ramp, sizeof (ramp));
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (hlg, blend), blended[0], G_N_ELEMENTS (ramp));
+          clutter_color_pipeline_do_transform (
+            get_test_pipeline (blend, target), blended[0], G_N_ELEMENTS (ramp));
+          for (int i = 0; i < G_N_ELEMENTS (ramp); i++)
+            for (int c = 0; c < 4; c++)
+              g_assert_cmpfloat_with_epsilon (blended[i][c], direct[i][c], 0.0003f);
+        }
+    }
+}
+
 CLUTTER_TEST_SUITE (
+  CLUTTER_TEST_UNIT ("/color-state-transform/hlg-reference", test_hlg_reference)
+  CLUTTER_TEST_UNIT ("/color-state-transform/hlg-destinations", test_hlg_destinations)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-sdr-capture", test_hdr_sdr_capture)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-white-point", test_hdr_white_point)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-gamut", test_hdr_gamut)
