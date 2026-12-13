@@ -20,7 +20,9 @@
 #include <glib-object.h>
 #include <gio/gio.h>
 
+#include "backends/edid.h"
 #include "backends/meta-backend-types.h"
+#include "clutter/clutter.h"
 #include "core/util-private.h"
 
 #define META_TYPE_COLOR_DEVICE (meta_color_device_get_type ())
@@ -80,3 +82,7 @@ size_t meta_color_device_get_calibration_lut_size (MetaColorDevice *color_device
 
 void meta_color_device_set_calibration_lut (MetaColorDevice    *color_device,
                                             const MetaGammaLut *lut);
+
+META_EXPORT_TEST
+void meta_color_device_get_hdr_target (const MetaEdidInfo            *edid_info,
+                                       ClutterColorMasteringMetadata *mastering);

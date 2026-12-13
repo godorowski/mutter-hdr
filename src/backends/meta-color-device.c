@@ -685,15 +685,61 @@ on_manager_ready (MetaColorManager *color_manager,
   create_cd_device (color_device);
 }
 
+void
+meta_color_device_get_hdr_target (const MetaEdidInfo            *edid_info,
+                                  ClutterColorMasteringMetadata *mastering)
+{
+  const struct di_hdr_static_metadata *hdr = &edid_info->hdr_static_metadata;
+  const struct di_color_primaries *primaries = &edid_info->default_color_primaries;
+  float peak = hdr->desired_content_max_luminance;
+  float black = hdr->desired_content_min_luminance;
+  float sustained = hdr->desired_content_max_frame_avg_luminance;
+
+  *mastering = (ClutterColorMasteringMetadata) { 0 };
+
+  /* Keep the display target separate from the PQ signal range. EDID
+   * uses zero for absent values. Ignore inconsistent optional fields. */
+  if (peak >= 1.0f && peak <= 10000.0f)
+    {
+      mastering->has_luminance = TRUE;
+      mastering->min_lum = black > 0.0f && black < peak ? black : 0.0f;
+      mastering->max_lum = peak;
+      mastering->has_max_cll = TRUE;
+      mastering->max_cll = peak;
+
+      if (sustained >= 1.0f && sustained <= peak)
+        {
+          mastering->has_max_fall = TRUE;
+          mastering->max_fall = sustained;
+        }
+    }
+
+  if (primaries->has_primaries && primaries->has_default_white_point)
+    {
+      mastering->has_primaries = TRUE;
+      mastering->primaries.r_x = primaries->primary[0].x;
+      mastering->primaries.r_y = primaries->primary[0].y;
+      mastering->primaries.g_x = primaries->primary[1].x;
+      mastering->primaries.g_y = primaries->primary[1].y;
+      mastering->primaries.b_x = primaries->primary[2].x;
+      mastering->primaries.b_y = primaries->primary[2].y;
+      mastering->primaries.w_x = primaries->default_white.x;
+      mastering->primaries.w_y = primaries->default_white.y;
+    }
+}
+
 static void
-get_color_metadata_from_monitor (MetaMonitor        *monitor,
-                                 ClutterColorimetry *colorimetry,
-                                 ClutterEOTF        *eotf)
+get_color_metadata_from_monitor (MetaMonitor                   *monitor,
+                                 ClutterColorimetry            *colorimetry,
+                                 ClutterEOTF                   *eotf,
+                                 ClutterColorMasteringMetadata *mastering)
 {
   MetaOutput *output;
   const MetaOutputInfo *output_info;
   MetaEdidInfo *edid_info;
   const struct di_color_primaries *primaries;
+
+  *mastering = (ClutterColorMasteringMetadata) { 0 };
 
   switch (meta_monitor_get_color_mode (monitor))
     {
@@ -708,6 +754,12 @@ get_color_metadata_from_monitor (MetaMonitor        *monitor,
       colorimetry->colorspace = CLUTTER_COLORSPACE_BT2020;
       eotf->type = CLUTTER_EOTF_TYPE_NAMED;
       eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_PQ;
+
+      output = meta_monitor_get_main_output (monitor);
+      output_info = meta_output_get_info (output);
+      edid_info = output_info->edid_info;
+      if (edid_info)
+        meta_color_device_get_hdr_target (edid_info, mastering);
       return;
     case META_COLOR_MODE_SDR_NATIVE:
       output = meta_monitor_get_main_output (monitor);
@@ -755,9 +807,11 @@ update_color_state (MetaColorDevice *color_device)
   g_auto (ClutterColorimetry) colorimetry = { 0 };
   ClutterEOTF eotf;
   ClutterLuminance luminance;
+  ClutterColorMasteringMetadata mastering;
   UpdateResult result = 0;
 
-  get_color_metadata_from_monitor (monitor, &colorimetry, &eotf);
+  get_color_metadata_from_monitor (monitor, &colorimetry, &eotf,
+                                   &mastering);
 
   if (meta_debug_control_is_hdr_forced (debug_control))
     {
@@ -765,15 +819,17 @@ update_color_state (MetaColorDevice *color_device)
       colorimetry.colorspace = CLUTTER_COLORSPACE_BT2020;
       eotf.type = CLUTTER_EOTF_TYPE_NAMED;
       eotf.tf_name = CLUTTER_TRANSFER_FUNCTION_PQ;
+      mastering = (ClutterColorMasteringMetadata) { 0 };
     }
 
   luminance = *clutter_eotf_get_default_luminance (eotf);
   luminance.ref = luminance.ref * color_device->reference_luminance_factor;
 
-  color_state = clutter_color_state_params_new_from_primitives (clutter_context,
-                                                                colorimetry,
-                                                                eotf,
-                                                                luminance);
+  color_state = clutter_color_state_params_new_with_mastering (clutter_context,
+                                                               colorimetry,
+                                                               eotf,
+                                                               luminance,
+                                                               &mastering);
 
   if (!color_device->color_state ||
       !clutter_color_state_equals (color_device->color_state, color_state))
