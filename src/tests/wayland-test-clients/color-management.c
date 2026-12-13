@@ -368,6 +368,7 @@ typedef struct
   struct wp_color_manager_v1 *manager;
   gboolean scrgb;
   gboolean bt2100;
+  gboolean hlg;
   gboolean done;
 } ManagerFeatures;
 
@@ -376,6 +377,17 @@ ignore_capability (void                       *data,
                    struct wp_color_manager_v1 *manager,
                    uint32_t                    value)
 {
+}
+
+static void
+record_transfer_function (void                       *data,
+                          struct wp_color_manager_v1 *manager,
+                          uint32_t                    tf)
+{
+  ManagerFeatures *features = data;
+
+  if (tf == WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG)
+    features->hlg = TRUE;
 }
 
 static void
@@ -403,7 +415,7 @@ features_done (void                       *data,
 static const struct wp_color_manager_v1_listener features_listener = {
   .supported_intent = ignore_capability,
   .supported_feature = record_feature,
-  .supported_tf_named = ignore_capability,
+  .supported_tf_named = record_transfer_function,
   .supported_primaries_named = ignore_capability,
   .done = features_done,
 };
@@ -455,6 +467,7 @@ check_manager_versions (WaylandDisplay *display)
     {
       g_assert_true (features[i].done);
       g_assert_true (features[i].scrgb);
+      g_assert_true (features[i].hlg);
       g_assert_cmpint (features[i].bt2100, ==, i == 2);
       wp_color_manager_v1_destroy (features[i].manager);
     }
@@ -612,6 +625,27 @@ main (int    argc,
 
   test_driver_sync_point (display->test_driver, 7, NULL);
   wait_for_sync_event (display, 7);
+
+  for (int i = 0; i < 2; i++)
+    {
+      create_image_description_from_params (display,
+                                            &image_description,
+                                            WP_COLOR_MANAGER_V1_PRIMARIES_BT2020,
+                                            NULL,
+                                            WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG,
+                                            -1.0f,
+                                            i ? 0.01f : -1.0f,
+                                            i ? 800.0f : -1.0f,
+                                            i ? 180.0f : -1.0f);
+      wp_color_management_surface_v1_set_image_description (
+        color_surface, image_description,
+        WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+      wl_surface_commit (surface);
+      wp_image_description_v1_destroy (image_description);
+
+      test_driver_sync_point (display->test_driver, 8 + i, NULL);
+      wait_for_sync_event (display, 8 + i);
+    }
 
   wp_color_management_surface_v1_destroy (color_surface);
 
