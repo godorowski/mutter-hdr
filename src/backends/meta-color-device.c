@@ -89,6 +89,7 @@ struct _MetaColorDevice
 
   GSettings *hdr_settings;
   gboolean has_hdr_profiles;
+  gboolean has_hdr_rendering;
   float reference_luminance_factor;
 
   gboolean is_calibrating;
@@ -1026,6 +1027,36 @@ update_hdr_render_state (MetaColorDevice *device,
   return UPDATE_RESULT_CALIBRATION;
 }
 
+static void
+get_hdr_rendering (MetaColorDevice *device,
+                   gboolean        *preserve_windows,
+                   float           *sdr_saturation)
+{
+  const MetaMonitorSpec *spec = meta_monitor_get_spec (device->monitor);
+  g_autoptr (GVariant) entries = NULL;
+  GVariantIter iter;
+  MetaMonitorSpec entry;
+  gboolean preserve;
+  guint32 percent;
+
+  if (!device->has_hdr_rendering || device->is_calibrating)
+    return;
+
+  entries = g_settings_get_value (device->hdr_settings, "hdr-rendering");
+  g_variant_iter_init (&iter, entries);
+  while (g_variant_iter_loop (&iter, "(&s&s&s&sbu)",
+                              &entry.connector, &entry.vendor, &entry.product,
+                              &entry.serial, &preserve, &percent))
+    {
+      if (meta_monitor_spec_equals (spec, &entry) && percent <= 150)
+        {
+          *preserve_windows = preserve;
+          *sdr_saturation = percent / 100.0f;
+          return;
+        }
+    }
+}
+
 static UpdateResult
 update_color_state (MetaColorDevice *color_device)
 {
@@ -1040,6 +1071,8 @@ update_color_state (MetaColorDevice *color_device)
   ClutterEOTF eotf;
   ClutterLuminance luminance;
   ClutterColorMasteringMetadata mastering;
+  gboolean preserve_windows = FALSE;
+  float saturation = 1.0f;
   g_autofree float *xyz = NULL;
   g_autoptr (GBytes) curves = NULL;
   UpdateResult result = 0;
@@ -1060,6 +1093,7 @@ update_color_state (MetaColorDevice *color_device)
   if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
       eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
     {
+      get_hdr_rendering (color_device, &preserve_windows, &saturation);
       apply_hdr_profile (color_device, &mastering, &xyz, &curves);
       apply_hdr_calibration (color_device, &luminance, &mastering);
     }
@@ -1072,7 +1106,9 @@ update_color_state (MetaColorDevice *color_device)
                                                            colorimetry,
                                                            eotf,
                                                            luminance,
-                                                           &mastering);
+                                                           &mastering,
+                                                           preserve_windows,
+                                                           saturation);
 
   if (!color_device->color_state ||
       !clutter_color_state_equals (color_device->color_state, color_state))
@@ -1113,6 +1149,14 @@ meta_color_device_new (MetaColorManager *color_manager,
                                "changed::hdr-calibration",
                                G_CALLBACK (meta_color_device_update),
                                color_device, G_CONNECT_SWAPPED);
+      if (g_settings_schema_has_key (schema, "hdr-rendering"))
+        {
+          color_device->has_hdr_rendering = TRUE;
+          g_signal_connect_object (color_device->hdr_settings,
+                                   "changed::hdr-rendering",
+                                   G_CALLBACK (meta_color_device_update),
+                                   color_device, G_CONNECT_SWAPPED);
+        }
       if (g_settings_schema_has_key (schema, "hdr-profiles"))
         {
           color_device->has_hdr_profiles = TRUE;
