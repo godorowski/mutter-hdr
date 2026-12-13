@@ -30,7 +30,7 @@
 
 typedef struct _ImageDescriptionContext
 {
-  uint32_t image_description_id;
+  uint64_t image_description_id;
   gboolean creation_failed;
 } ImageDescriptionContext;
 
@@ -127,9 +127,22 @@ handle_image_description_ready (void                           *data,
   image_description_context->image_description_id = identity;
 }
 
+static void
+handle_image_description_ready2 (void                           *data,
+                                 struct wp_image_description_v1 *image_description_v4,
+                                 uint32_t                        identity_high,
+                                 uint32_t                        identity_low)
+{
+  ImageDescriptionContext *image_description_context = data;
+
+  image_description_context->image_description_id =
+    ((uint64_t) identity_high << 32) | identity_low;
+}
+
 static const struct wp_image_description_v1_listener image_description_listener = {
   handle_image_description_failed,
   handle_image_description_ready,
+  handle_image_description_ready2,
 };
 
 static void
@@ -252,6 +265,202 @@ create_image_description_from_icc (WaylandDisplay                  *display,
   g_assert_cmpint (image_description_context.image_description_id, >, 0);
 }
 
+static void
+create_image_description_with_mastering (WaylandDisplay                  *display,
+                                         struct wp_image_description_v1 **image_description)
+{
+  struct wp_image_description_creator_params_v1 *creator_params;
+  ImageDescriptionContext image_description_context;
+
+  creator_params =
+    wp_color_manager_v1_create_parametric_creator (display->color_management_mgr);
+
+  wp_image_description_creator_params_v1_set_primaries_named (
+    creator_params,
+    WP_COLOR_MANAGER_V1_PRIMARIES_BT2020);
+  wp_image_description_creator_params_v1_set_tf_named (
+    creator_params,
+    WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+  wp_image_description_creator_params_v1_set_luminances (
+    creator_params,
+    float_to_scaled_uint32 (0.005f),
+    10000,
+    203);
+  wp_image_description_creator_params_v1_set_mastering_display_primaries (
+    creator_params,
+    float_to_scaled_uint32_chromaticity (custom_primaries.r_x),
+    float_to_scaled_uint32_chromaticity (custom_primaries.r_y),
+    float_to_scaled_uint32_chromaticity (custom_primaries.g_x),
+    float_to_scaled_uint32_chromaticity (custom_primaries.g_y),
+    float_to_scaled_uint32_chromaticity (custom_primaries.b_x),
+    float_to_scaled_uint32_chromaticity (custom_primaries.b_y),
+    float_to_scaled_uint32_chromaticity (custom_primaries.w_x),
+    float_to_scaled_uint32_chromaticity (custom_primaries.w_y));
+  wp_image_description_creator_params_v1_set_mastering_luminance (
+    creator_params,
+    float_to_scaled_uint32 (0.005f),
+    1000);
+  wp_image_description_creator_params_v1_set_max_cll (creator_params, 1000);
+  wp_image_description_creator_params_v1_set_max_fall (creator_params, 400);
+
+  image_description_context.image_description_id = 0;
+  image_description_context.creation_failed = FALSE;
+
+  *image_description =
+    wp_image_description_creator_params_v1_create (creator_params);
+  wp_image_description_v1_add_listener (
+    *image_description,
+    &image_description_listener,
+    &image_description_context);
+
+  wait_for_image_description_ready (&image_description_context, display);
+
+  g_assert_false (image_description_context.creation_failed);
+  g_assert_cmpint (image_description_context.image_description_id, >, 0);
+}
+
+static void
+create_image_description_windows_scrgb (WaylandDisplay                  *display,
+                                        struct wp_image_description_v1 **image_description)
+{
+  ImageDescriptionContext image_description_context;
+
+  image_description_context.image_description_id = 0;
+  image_description_context.creation_failed = FALSE;
+
+  *image_description =
+    wp_color_manager_v1_create_windows_scrgb (display->color_management_mgr);
+  wp_image_description_v1_add_listener (
+    *image_description,
+    &image_description_listener,
+    &image_description_context);
+
+  wait_for_image_description_ready (&image_description_context, display);
+
+  g_assert_false (image_description_context.creation_failed);
+  g_assert_cmpint (image_description_context.image_description_id, >, 0);
+}
+
+static void
+create_image_description_windows_bt2100 (WaylandDisplay                  *display,
+                                         struct wp_image_description_v1 **image_description)
+{
+  ImageDescriptionContext image_description_context;
+
+  image_description_context.image_description_id = 0;
+  image_description_context.creation_failed = FALSE;
+
+  *image_description =
+    wp_color_manager_v1_create_windows_bt2100 (display->color_management_mgr);
+  wp_image_description_v1_add_listener (
+    *image_description,
+    &image_description_listener,
+    &image_description_context);
+
+  wait_for_image_description_ready (&image_description_context, display);
+
+  g_assert_false (image_description_context.creation_failed);
+  g_assert_cmpint (image_description_context.image_description_id, >, 0);
+}
+
+typedef struct
+{
+  struct wp_color_manager_v1 *manager;
+  gboolean scrgb;
+  gboolean bt2100;
+  gboolean done;
+} ManagerFeatures;
+
+static void
+ignore_capability (void                       *data,
+                   struct wp_color_manager_v1 *manager,
+                   uint32_t                    value)
+{
+}
+
+static void
+record_feature (void                       *data,
+                struct wp_color_manager_v1 *manager,
+                uint32_t                    feature)
+{
+  ManagerFeatures *features = data;
+
+  if (feature == WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_SCRGB)
+    features->scrgb = TRUE;
+  if (feature == WP_COLOR_MANAGER_V1_FEATURE_WINDOWS_BT2100)
+    features->bt2100 = TRUE;
+}
+
+static void
+features_done (void                       *data,
+               struct wp_color_manager_v1 *manager)
+{
+  ManagerFeatures *features = data;
+
+  features->done = TRUE;
+}
+
+static const struct wp_color_manager_v1_listener features_listener = {
+  .supported_intent = ignore_capability,
+  .supported_feature = record_feature,
+  .supported_tf_named = ignore_capability,
+  .supported_primaries_named = ignore_capability,
+  .done = features_done,
+};
+
+static void
+bind_color_managers (void               *data,
+                     struct wl_registry *registry,
+                     uint32_t            name,
+                     const char         *interface,
+                     uint32_t            version)
+{
+  ManagerFeatures *features = data;
+
+  if (!g_str_equal (interface, wp_color_manager_v1_interface.name))
+    return;
+
+  g_assert_cmpuint (version, >=, 3);
+  for (int i = 0; i < 3; i++)
+    {
+      features[i].manager = wl_registry_bind (registry, name,
+                                              &wp_color_manager_v1_interface,
+                                              i + 1);
+      wp_color_manager_v1_add_listener (features[i].manager, &features_listener,
+                                        &features[i]);
+    }
+}
+
+static void
+ignore_removal (void               *data,
+                struct wl_registry *registry,
+                uint32_t            name)
+{
+}
+
+static void
+check_manager_versions (WaylandDisplay *display)
+{
+  static const struct wl_registry_listener listener = {
+    .global = bind_color_managers,
+    .global_remove = ignore_removal,
+  };
+  struct wl_registry *registry = wl_display_get_registry (display->display);
+  ManagerFeatures features[3] = { 0 };
+
+  wl_registry_add_listener (registry, &listener, features);
+  g_assert_cmpint (wl_display_roundtrip (display->display), >=, 0);
+  g_assert_cmpint (wl_display_roundtrip (display->display), >=, 0);
+  for (int i = 0; i < 3; i++)
+    {
+      g_assert_true (features[i].done);
+      g_assert_true (features[i].scrgb);
+      g_assert_cmpint (features[i].bt2100, ==, i == 2);
+      wp_color_manager_v1_destroy (features[i].manager);
+    }
+  wl_registry_destroy (registry);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -265,6 +474,8 @@ main (int    argc,
   struct wp_image_description_v1 *image_description;
 
   display = wayland_display_new (WAYLAND_DISPLAY_CAPABILITY_TEST_DRIVER);
+
+  check_manager_versions (display);
 
   surface = wl_compositor_create_surface (display->compositor);
   xdg_surface = xdg_wm_base_get_xdg_surface (display->xdg_wm_base, surface);
@@ -306,7 +517,7 @@ main (int    argc,
                                         &image_description,
                                         WP_COLOR_MANAGER_V1_PRIMARIES_SRGB,
                                         NULL,
-                                        WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB,
+                                        WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_COMPOUND_POWER_2_4,
                                         -1.0f,
                                         0.2f,
                                         80.0f,
@@ -362,6 +573,45 @@ main (int    argc,
 
   test_driver_sync_point (display->test_driver, 4, NULL);
   wait_for_sync_event (display, 4);
+
+  create_image_description_with_mastering (display, &image_description);
+  wp_color_management_surface_v1_set_image_description (
+    color_surface,
+    image_description,
+    WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+
+  wl_surface_commit (surface);
+
+  wp_image_description_v1_destroy (image_description);
+
+  test_driver_sync_point (display->test_driver, 5, NULL);
+  wait_for_sync_event (display, 5);
+
+  create_image_description_windows_scrgb (display, &image_description);
+  wp_color_management_surface_v1_set_image_description (
+    color_surface,
+    image_description,
+    WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+
+  wl_surface_commit (surface);
+
+  wp_image_description_v1_destroy (image_description);
+
+  test_driver_sync_point (display->test_driver, 6, NULL);
+  wait_for_sync_event (display, 6);
+
+  create_image_description_windows_bt2100 (display, &image_description);
+  wp_color_management_surface_v1_set_image_description (
+    color_surface,
+    image_description,
+    WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+
+  wl_surface_commit (surface);
+
+  wp_image_description_v1_destroy (image_description);
+
+  test_driver_sync_point (display->test_driver, 7, NULL);
+  wait_for_sync_event (display, 7);
 
   wp_color_management_surface_v1_destroy (color_surface);
 
