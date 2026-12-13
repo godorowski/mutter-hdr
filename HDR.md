@@ -17,15 +17,15 @@ With no MaxCLL or mastering peak, HLG uses the signal maximum as its source peak
 
 ## Tone mapping
 
-When a PQ or extended linear surface advertises a content peak above the available display range, the compositor compresses its highlights in linear BT.2020. A valid MaxCLL takes precedence over mastering peak. The target comes from a saved calibration or the display's EDID. Missing source or display peak information leaves the existing brightness conversion in place. In particular, the predefined Windows encodings supply no peak.
+When a PQ or extended linear surface advertises a content peak above the available display range, the compositor compresses its highlights in linear BT.2020. A valid MaxCLL takes precedence over mastering peak. The target comes from the manual calibration, the assigned HDR profile or the display's EDID, in that order. Missing source or display peak information leaves the existing brightness conversion in place. In particular, the predefined Windows encodings supply no peak.
 
 The experimental curve leaves low values unchanged, then smoothly reduces the slope so the content peak reaches the output peak. It scales RGB together using the largest component. The threshold is reference white constrained to 50–80% of the available peak. This is a static curve with no frame analysis. It operates per surface before blending. The blend buffer carries the display's headroom into that pass without triggering another roll-off at output.
 
 ## Gamut mapping and Night Light
 
-The final HDR pass uses the EDID primaries and white point to estimate the panel gamut within the BT.2020 signal. For out-of-range colors it reduces saturation along a line toward equal-luminance gray until the panel and signal channels fit. Colors already inside the bounds pass through. The upper bound allows existing over-peak signals to retain their brightness when no tone curve was requested. Missing, degenerate or implausible primaries skip this step. This is a linear RGB approximation. Many displays do their own processing and EDID accuracy needs checking on hardware.
+The final HDR pass uses the HDR profile or EDID primaries and white point to estimate the panel gamut within the BT.2020 signal. For out-of-range colors it reduces saturation along a line toward equal-luminance gray until the panel and signal channels fit. Colors already inside the bounds pass through. The upper bound allows existing over-peak signals to retain their brightness when no tone curve was requested. Missing, degenerate or implausible primaries skip this step. This is a linear RGB approximation. Many displays do their own processing and EDID accuracy needs checking on hardware.
 
-HDR Night Light takes the neutral color of GNOME’s SDR gamma 2.2 temperature ramp and converts it to linear BT.2020 gains. The renderer applies these after blending and before gamut mapping and PQ encoding. The gains stay out of Wayland output descriptions and recording targets. Switching to HDR clears previously programmed SDR temperature ramps or matrices. Returning to SDR restores the hardware path. This is a diagonal white adjustment, without a measured HDR display profile.
+HDR Night Light takes the neutral color of GNOME’s SDR gamma 2.2 temperature ramp and converts it to linear BT.2020 gains. The renderer applies these after blending and before gamut mapping and PQ encoding. The gains stay out of Wayland output descriptions and recording targets. Switching to HDR clears previously programmed SDR temperature ramps or matrices. Returning to SDR restores the hardware path. This diagonal white adjustment combines with the assigned HDR profile.
 
 ## Monitor recording
 
@@ -45,7 +45,24 @@ python3 tools/hdr-calibrate.py set DP-1 --peak 650 --white 175
 python3 tools/hdr-calibrate.py reset DP-1
 ```
 
-Peak and white are in cd/m² (nits). White sets the brightness of ordinary SDR white at 100% desktop brightness. The brightness control still scales this value, capped at the peak. The tool saves changes immediately, with no confirmation timer. Reset removes the selected override and returns to display metadata. Changes apply only in HDR mode. The monitor identity includes connector, vendor, product and serial, so changing ports requires a new entry. Settings use the per-user `org.gnome.mutter hdr-calibration` key. A stock schema without that key leaves automatic detection available.
+Peak and white are in cd/m² (nits). White sets the brightness of ordinary SDR white at 100% desktop brightness. The brightness control still scales this value, capped at the peak. The tool saves changes immediately, with no confirmation timer. Reset removes the manual override and uses the assigned HDR profile or display metadata. Changes apply only in HDR mode. The monitor identity includes connector, vendor, product and serial, so changing ports requires a new entry. Settings use the per-user `org.gnome.mutter hdr-calibration` key. A stock schema without that key leaves automatic detection available.
+
+## HDR display profiles
+
+The calibration tool imports a subset of [MHC2 ICC display profiles](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc). Use a profile measured for the selected monitor in its current HDR picture mode. The tool checks the file format and values. It cannot verify the physical display or picture mode. Assignment is immediate and has no timed rollback. The graphical wizard manages manual brightness overrides only.
+
+Inspect works offline. The other commands require the matching compositor and schema. Replace the connector and example filename with your own.
+
+```sh
+python3 tools/hdr-calibrate.py inspect panel.icc
+python3 tools/hdr-calibrate.py list
+python3 tools/hdr-calibrate.py profile DP-1 panel.icc
+python3 tools/hdr-calibrate.py unprofile DP-1
+```
+
+- The importer accepts **ICC v2 and v4 RGB display profiles** with XYZ PCS, RGB colorants, white point, full-frame luminance and an MHC2 tag with measured black and peak. The importer reverses [ICC chromatic adaptation](https://www.color.org/specifications/ICC.1-2022-05.pdf#page=105) when a chad tag is present. Without one it uses the supplied xy values directly. A profile containing only measurements is supported. Input is limited to 16 MiB. The importer also recognizes the contiguous curve layout tested with Little CMS 2.16.
+- Optional **XYZ correction matrices** must have positive determinant above 0.0001 and coefficients within ±4. Each optional curve has 2–4096 monotonic samples in [0, 1] and must span a nonzero range. The renderer applies the matrix after gamut mapping in linear light and the three curves after PQ encoding. The correction stays out of the blending buffer, Wayland feedback and independent recordings. Applications see the measured target volume. Ordinary ICC tone curves, VCGT and arbitrary ICC 3D LUTs are outside this importer.
+- **Profile assignment** requires active HDR. The tool saves a snapshot of the measurements and corrections under the exact monitor identity in `org.gnome.mutter hdr-profiles`. Reimport after changing a file. SDR mode continues to use the ordinary colord assignment. Removing a profile keeps manual brightness overrides. Resetting manual overrides keeps the profile. To recover all outputs at once, `gsettings reset org.gnome.mutter hdr-profiles` clears every HDR profile assignment for the current user.
 
 ## Build and check
 
@@ -54,6 +71,7 @@ Use the usual Mutter 51 build dependencies plus wayland-protocols 1.49 or later.
 ```sh
 meson setup build -Dtests=enabled
 meson compile -C build
+GSETTINGS_SCHEMA_DIR="$PWD/build/data" python3 tools/test-hdr-calibrate.py
 LIBGL_ALWAYS_SOFTWARE=1 meson test -C build --print-errorlogs \
   edid color-management wayland-color-management color-pipeline color-state-transform \
   monitor-color-tests monitor-backlight monitor-dbus-tests actor-color-state native-screen-cast
@@ -63,7 +81,7 @@ The focused tests exercise the compositor in isolation. They check a 4,000-nit r
 
 ## Remaining work
 
-Check hardware scanout transitions, PQ luminance, panel gamut and Night Light on measured displays. Validate real HDR games, media playback, capture, mixed outputs and suspend before considering InfinityOS packaging. The graphical wizard can discard edits before Save. Timed rollback after Save is still pending. Dedicated HDR display profiles and extended range on SDR panels are still pending.
+Check hardware scanout transitions, PQ luminance, panel gamut and Night Light on measured displays. Validate real HDR games, media playback, capture, mixed outputs and suspend before considering InfinityOS packaging. The graphical wizard can discard edits before Save. Timed rollback after Save is still pending. Check MHC2 corrections against a colorimeter and a real profile before relying on them. Graphical HDR profile selection and extended range on SDR panels are still pending.
 
 ## Attribution
 
