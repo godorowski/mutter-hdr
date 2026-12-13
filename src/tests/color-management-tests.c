@@ -516,6 +516,78 @@ meta_test_color_management_device_basic (void)
 }
 
 static void
+meta_test_hdr_calibration (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  MetaMonitorManager *manager = meta_backend_get_monitor_manager (backend);
+  MetaColorManager *colors = meta_backend_get_color_manager (backend);
+  MetaDebugControl *debug = meta_context_get_debug_control (test_context);
+  g_autoptr (GSettings) settings = g_settings_new ("org.gnome.mutter");
+  MonitorTestCaseSetup setup = base_monitor_setup;
+  MetaMonitorTestSetup *test_setup;
+  MetaMonitor *monitor;
+  MetaColorDevice *device;
+  ClutterColorState *state;
+  const ClutterColorMasteringMetadata *target;
+  GVariantBuilder entries;
+
+  setup.outputs[0].serial = "hdr-test";
+  test_setup = meta_create_monitor_test_setup (backend, &setup,
+                                               MONITOR_TEST_FLAG_NO_STORED);
+  meta_monitor_manager_test_emulate_hotplug (META_MONITOR_MANAGER_TEST (manager),
+                                             test_setup);
+  monitor = meta_monitor_manager_get_monitors (manager)->data;
+  device = meta_color_manager_get_color_device (colors, monitor);
+  while (!meta_color_device_is_ready (device))
+    g_main_context_iteration (NULL, TRUE);
+
+  g_object_set (debug, "force-hdr", TRUE, NULL);
+  state = meta_color_device_get_color_state (device);
+  g_assert_cmpfloat (clutter_color_state_get_luminance (state)->ref, ==, 203);
+
+  g_variant_builder_init (&entries, G_VARIANT_TYPE ("a(ssssuu)"));
+  /* Neither a different connector nor a white above peak is applicable. */
+  g_variant_builder_add (&entries, "(ssssuu)", "other",
+                         meta_monitor_get_vendor (monitor),
+                         meta_monitor_get_product (monitor),
+                         meta_monitor_get_serial (monitor), 800u, 220u);
+  g_variant_builder_add (&entries, "(ssssuu)", meta_monitor_get_connector (monitor),
+                         meta_monitor_get_vendor (monitor),
+                         meta_monitor_get_product (monitor),
+                         meta_monitor_get_serial (monitor), 200u, 300u);
+  g_variant_builder_add (&entries, "(ssssuu)", meta_monitor_get_connector (monitor),
+                         meta_monitor_get_vendor (monitor),
+                         meta_monitor_get_product (monitor),
+                         meta_monitor_get_serial (monitor), 650u, 175u);
+  g_assert_true (g_settings_set_value (settings, "hdr-calibration",
+                                       g_variant_builder_end (&entries)));
+  state = meta_color_device_get_color_state (device);
+  target = clutter_color_state_params_get_mastering_metadata (
+    CLUTTER_COLOR_STATE_PARAMS (state));
+  g_assert_true (target->has_luminance);
+  g_assert_cmpfloat (target->max_lum, ==, 650);
+  g_assert_cmpfloat (target->max_cll, ==, 650);
+  g_assert_cmpfloat (clutter_color_state_get_luminance (state)->ref, ==, 175);
+  g_assert_cmpfloat_with_epsilon (clutter_color_state_get_luminance (state)->max,
+                                  10000, 0.01f);
+
+  g_object_set (debug, "force-hdr", FALSE, NULL);
+  state = meta_color_device_get_color_state (device);
+  g_assert_cmpfloat (clutter_color_state_get_luminance (state)->ref, ==, 80);
+  g_object_set (debug, "force-hdr", TRUE, NULL);
+  state = meta_color_device_get_color_state (device);
+  g_assert_cmpfloat (clutter_color_state_get_luminance (state)->ref, ==, 175);
+
+  g_settings_reset (settings, "hdr-calibration");
+  state = meta_color_device_get_color_state (device);
+  g_assert_cmpfloat (clutter_color_state_get_luminance (state)->ref, ==, 203);
+  target = clutter_color_state_params_get_mastering_metadata (
+    CLUTTER_COLOR_STATE_PARAMS (state));
+  g_assert_false (target->has_luminance);
+  g_object_set (debug, "force-hdr", FALSE, NULL);
+}
+
+static void
 meta_test_color_management_device_no_gamma (void)
 {
   MetaBackend *backend = meta_context_get_backend (test_context);
@@ -1882,6 +1954,8 @@ init_tests (void)
 
   add_color_test ("/color-management/device/basic",
                   meta_test_color_management_device_basic);
+  add_color_test ("/color-management/device/hdr-calibration",
+                  meta_test_hdr_calibration);
   add_color_test ("/color-management/device/no-gamma",
                   meta_test_color_management_device_no_gamma);
   add_color_test ("/color-management/device/no-edid",
