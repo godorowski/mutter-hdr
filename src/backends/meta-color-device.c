@@ -85,6 +85,7 @@ struct _MetaColorDevice
   gboolean is_ready;
   gboolean has_white_point;
 
+  GSettings *hdr_settings;
   float reference_luminance_factor;
 
   gboolean is_calibrating;
@@ -324,6 +325,7 @@ meta_color_device_dispose (GObject *object)
 
   g_clear_pointer (&color_device->cd_device_id, g_free);
   g_clear_object (&color_device->cd_device);
+  g_clear_object (&color_device->hdr_settings);
   g_clear_object (&color_device->monitor);
   g_clear_object (&color_device->color_state);
 
@@ -794,6 +796,44 @@ get_color_metadata_from_monitor (MetaMonitor                   *monitor,
   g_assert_not_reached ();
 }
 
+static void
+apply_hdr_calibration (MetaColorDevice               *device,
+                       ClutterLuminance              *luminance,
+                       ClutterColorMasteringMetadata *target)
+{
+  const MetaMonitorSpec *spec = meta_monitor_get_spec (device->monitor);
+  g_autoptr (GVariant) entries = NULL;
+  GVariantIter iter;
+  MetaMonitorSpec entry;
+  guint32 peak, white;
+
+  if (!device->hdr_settings)
+    return;
+
+  entries = g_settings_get_value (device->hdr_settings, "hdr-calibration");
+  g_variant_iter_init (&iter, entries);
+  while (g_variant_iter_loop (&iter, "(&s&s&s&suu)",
+                              &entry.connector, &entry.vendor, &entry.product,
+                              &entry.serial, &peak, &white))
+    {
+      if (!meta_monitor_spec_equals (spec, &entry) ||
+          white == 0 || white > peak || peak > 10000)
+        continue;
+
+      target->has_luminance = TRUE;
+      target->max_lum = (float) peak;
+      target->has_max_cll = TRUE;
+      target->max_cll = target->max_lum;
+      if (target->min_lum >= target->max_lum)
+        target->min_lum = 0.0f;
+      if (target->has_max_fall && target->max_fall > target->max_lum)
+        target->max_fall = target->max_lum;
+
+      luminance->ref = (float) white;
+      return;
+    }
+}
+
 static UpdateResult
 update_color_state (MetaColorDevice *color_device)
 {
@@ -823,13 +863,19 @@ update_color_state (MetaColorDevice *color_device)
     }
 
   luminance = *clutter_eotf_get_default_luminance (eotf);
-  luminance.ref = luminance.ref * color_device->reference_luminance_factor;
+  if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
+      eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
+    apply_hdr_calibration (color_device, &luminance, &mastering);
 
-  color_state = clutter_color_state_params_new_with_mastering (clutter_context,
-                                                               colorimetry,
-                                                               eotf,
-                                                               luminance,
-                                                               &mastering);
+  luminance.ref *= color_device->reference_luminance_factor;
+  if (mastering.has_luminance)
+    luminance.ref = MIN (luminance.ref, mastering.max_lum);
+
+  color_state = clutter_color_state_params_new_for_output (clutter_context,
+                                                           colorimetry,
+                                                           eotf,
+                                                           luminance,
+                                                           &mastering);
 
   if (!color_device->color_state ||
       !clutter_color_state_equals (color_device->color_state, color_state))
@@ -849,6 +895,8 @@ meta_color_device_new (MetaColorManager *color_manager,
   MetaContext *context = meta_backend_get_context (backend);
   MetaDebugControl *debug_control = meta_context_get_debug_control (context);
   MetaColorDevice *color_device;
+  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
+  g_autoptr (GSettingsSchema) schema = NULL;
 
   color_device = g_object_new (META_TYPE_COLOR_DEVICE, NULL);
   color_device->cd_device_id = generate_cd_device_id (monitor);
@@ -856,6 +904,18 @@ meta_color_device_new (MetaColorManager *color_manager,
   color_device->cancellable = g_cancellable_new ();
   color_device->color_manager = color_manager;
   color_device->reference_luminance_factor = 1.0;
+
+  /* A development compositor can run alongside the stock schema. */
+  if (source)
+    schema = g_settings_schema_source_lookup (source, "org.gnome.mutter", TRUE);
+  if (schema && g_settings_schema_has_key (schema, "hdr-calibration"))
+    {
+      color_device->hdr_settings = g_settings_new_full (schema, NULL, NULL);
+      g_signal_connect_object (color_device->hdr_settings,
+                               "changed::hdr-calibration",
+                               G_CALLBACK (meta_color_device_update),
+                               color_device, G_CONNECT_SWAPPED);
+    }
 
   update_color_state (color_device);
 
