@@ -79,6 +79,18 @@ CLUTTER_EXPORT
 ClutterColorState * clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,
                                                                    const float              scales[3]);
 
+/* Row-major linear XYZ adjustment and three planar float curves in
+ * encoded PQ space. Both corrections are optional and renderer-only. */
+CLUTTER_EXPORT
+ClutterColorState * clutter_color_state_params_with_output_calibration (ClutterColorStateParams *params,
+                                                                        const float              scales[3],
+                                                                        const float             *xyz,
+                                                                        GBytes                  *curves);
+
+const float * clutter_color_state_params_get_output_xyz (ClutterColorStateParams *params);
+
+GBytes * clutter_color_state_params_get_output_curves (ClutterColorStateParams *params);
+
 CLUTTER_EXPORT_TEST
 const float * clutter_color_state_params_get_output_scales (ClutterColorStateParams *params);
 

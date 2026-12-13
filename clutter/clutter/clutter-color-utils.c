@@ -190,6 +190,43 @@ clutter_colorspace_to_primaries (ClutterColorspace colorspace)
   return &srgb_primaries;
 }
 
+static gboolean
+valid_panel_xy (float x,
+                float y)
+{
+  /* Allow one EDID quantization step at the spectral boundary. */
+  return x > 0.0f && y > 0.0f && x + y <= 1.001f;
+}
+
+gboolean
+clutter_primaries_is_valid_panel (const ClutterPrimaries *p)
+{
+  float rx, ry, gx, gy, wx, wy;
+  float area, r, g;
+
+  if (!valid_panel_xy (p->r_x, p->r_y) ||
+      !valid_panel_xy (p->g_x, p->g_y) ||
+      !valid_panel_xy (p->b_x, p->b_y) ||
+      !valid_panel_xy (p->w_x, p->w_y))
+    return FALSE;
+
+  /* Reject collapsed triangles and white points outside or too near
+   * an edge before inverting any EDID-derived matrices. */
+  rx = p->r_x - p->b_x;
+  ry = p->r_y - p->b_y;
+  gx = p->g_x - p->b_x;
+  gy = p->g_y - p->b_y;
+  wx = p->w_x - p->b_x;
+  wy = p->w_y - p->b_y;
+  area = rx * gy - ry * gx;
+  if (area < 0.01f)
+    return FALSE;
+
+  r = (wx * gy - wy * gx) / area;
+  g = (rx * wy - ry * wx) / area;
+  return r > 0.01f && g > 0.01f && r + g < 0.99f;
+}
+
 void
 clutter_primaries_ensure_normalized_range (ClutterPrimaries *primaries)
 {

@@ -1094,43 +1094,6 @@ add_output_white_point_op (ClutterColorPipeline *pipeline,
   clutter_color_pipeline_take_op (pipeline, clutter_color_op_matrix_4x4_new (matrix));
 }
 
-static gboolean
-valid_panel_xy (float x,
-                float y)
-{
-  /* Allow one EDID quantization step at the spectral boundary. */
-  return x > 0.0f && y > 0.0f && x + y <= 1.001f;
-}
-
-static gboolean
-valid_panel_primaries (const ClutterPrimaries *p)
-{
-  float rx, ry, gx, gy, wx, wy;
-  float area, r, g;
-
-  if (!valid_panel_xy (p->r_x, p->r_y) ||
-      !valid_panel_xy (p->g_x, p->g_y) ||
-      !valid_panel_xy (p->b_x, p->b_y) ||
-      !valid_panel_xy (p->w_x, p->w_y))
-    return FALSE;
-
-  /* Reject collapsed triangles and white points outside or too near
-   * an edge before inverting any EDID-derived matrices. */
-  rx = p->r_x - p->b_x;
-  ry = p->r_y - p->b_y;
-  gx = p->g_x - p->b_x;
-  gy = p->g_y - p->b_y;
-  wx = p->w_x - p->b_x;
-  wy = p->w_y - p->b_y;
-  area = rx * gy - ry * gx;
-  if (area < 0.01f)
-    return FALSE;
-
-  r = (wx * gy - wy * gx) / area;
-  g = (rx * wy - ry * wx) / area;
-  return r > 0.01f && g > 0.01f && r + g < 0.99f;
-}
-
 static void
 add_hdr_gamut_mapping_op (ClutterColorPipeline *pipeline,
                           ClutterColorState    *source,
@@ -1162,7 +1125,7 @@ add_hdr_gamut_mapping_op (ClutterColorPipeline *pipeline,
   else
     {
       primaries = clutter_color_state_params_get_output_primaries (params);
-      if (!primaries || !valid_panel_primaries (primaries))
+      if (!primaries || !clutter_primaries_is_valid_panel (primaries))
         return;
     }
 
@@ -1178,6 +1141,88 @@ add_hdr_gamut_mapping_op (ClutterColorPipeline *pipeline,
 
   clutter_color_pipeline_take_op (pipeline,
                                   clutter_color_op_gamut_map_new (&to_panel, peak));
+}
+
+/* MHC2 adjusts XYZ between the scene and wire RGB spaces. The panel
+ * gamut has already been fitted. Keep the final signal in BT.2020. */
+static void
+add_output_matrix_op (ClutterColorPipeline *pipeline,
+                      ClutterColorState    *target)
+{
+  const ClutterColorimetry bt2020 = {
+    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
+    .colorspace = CLUTTER_COLORSPACE_BT2020,
+  };
+  const float *m;
+  graphene_matrix_t to_xyz, adjust, from_xyz, temp;
+  graphene_matrix_t *matrix;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  m = clutter_color_state_params_get_output_xyz (CLUTTER_COLOR_STATE_PARAMS (target));
+  if (!m)
+    return;
+
+  graphene_matrix_init_from_float (&adjust, (float [16]) {
+    m[0], m[3], m[6], 0,
+    m[1], m[4], m[7], 0,
+    m[2], m[5], m[8], 0,
+    0,    0,    0,    1,
+  });
+  clutter_colorimetry_to_XYZ (&bt2020, &to_xyz);
+  clutter_colorimetry_from_XYZ (&bt2020, &from_xyz);
+  graphene_matrix_multiply (&to_xyz, &adjust, &temp);
+  matrix = graphene_matrix_alloc ();
+  graphene_matrix_multiply (&temp, &from_xyz, matrix);
+  clutter_color_pipeline_take_op (pipeline, clutter_color_op_matrix_4x4_new (matrix));
+}
+
+/* MHC2 lookup tables correct the encoded signal, before premultiplication. */
+static void
+add_output_curves_op (ClutterColorPipeline *pipeline,
+                      ClutterColorState    *target)
+{
+  GBytes *curves;
+  const float *data;
+  float *channels[3];
+  gsize bytes, size, steps, expanded;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  curves = clutter_color_state_params_get_output_curves (CLUTTER_COLOR_STATE_PARAMS (target));
+  if (!curves)
+    return;
+
+  data = g_bytes_get_data (curves, &bytes);
+  size = bytes / (3 * sizeof (float));
+
+  /* Texture filters can quantize interpolation weights to eight bits.
+   * Subdivide short curves into at least 256 intervals, preserving
+   * every original knot and the piecewise-linear function exactly. */
+  steps = (256 + size - 2) / (size - 1);
+  expanded = (size - 1) * steps + 1;
+  for (int c = 0; c < 3; c++)
+    {
+      const float *channel = data + c * size;
+
+      channels[c] = g_new (float, expanded);
+      for (gsize i = 0; i < size - 1; i++)
+        {
+          for (gsize j = 0; j < steps; j++)
+            {
+              float f = (float) j / (float) steps;
+
+              channels[c][i * steps + j] =
+                channel[i] + (channel[i + 1] - channel[i]) * f;
+            }
+        }
+      channels[c][expanded - 1] = channel[size - 1];
+    }
+  clutter_color_pipeline_take_op (
+    pipeline, clutter_color_op_curve_1d_new (expanded, channels[0], channels[1],
+                                             channels[2], NULL));
 }
 
 static void
@@ -1225,7 +1270,9 @@ build_transform_pipeline (ClutterColorPipeline            *pipeline,
       add_luminance_mapping_op (pipeline, source_color_state, target_color_state);
       add_output_white_point_op (pipeline, target_color_state);
       add_hdr_gamut_mapping_op (pipeline, source_color_state, target_color_state);
+      add_output_matrix_op (pipeline, target_color_state);
       add_from_linear_bt2020_ops (pipeline, target_color_state);
+      add_output_curves_op (pipeline, target_color_state);
     }
 
   if (!(flags & CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE))

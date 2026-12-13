@@ -168,6 +168,9 @@ CLUTTER_EXPORT
 const ClutterPrimaries * clutter_colorspace_to_primaries (ClutterColorspace colorspace);
 
 CLUTTER_EXPORT
+gboolean clutter_primaries_is_valid_panel (const ClutterPrimaries *p);
+
+CLUTTER_EXPORT
 void clutter_primaries_ensure_normalized_range (ClutterPrimaries *primaries);
 
 CLUTTER_EXPORT

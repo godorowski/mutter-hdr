@@ -58,6 +58,9 @@ typedef struct _ClutterColorStateParams
   /* Linear BT.2020 gains applied only at the physical output. */
   float output_scales[3];
 
+  float *output_xyz;
+  GBytes *output_curves;
+
   gboolean sdr_capture;
   gboolean has_output_gamut;
   /* Destination peak / reference white, or zero when unknown. */
@@ -117,6 +120,8 @@ clutter_color_state_params_finalize (GObject *object)
   ClutterColorStateParams *color_state_params =
     CLUTTER_COLOR_STATE_PARAMS (object);
 
+  g_clear_pointer (&color_state_params->output_xyz, g_free);
+  g_clear_pointer (&color_state_params->output_curves, g_bytes_unref);
   clutter_colorimetry_clear (&color_state_params->colorimetry);
 
   G_OBJECT_CLASS (clutter_color_state_params_parent_class)->finalize (object);
@@ -155,6 +160,18 @@ clutter_color_state_params_equals (ClutterColorState *color_state,
       if (color_state_params->output_scales[i] != other_color_state_params->output_scales[i])
         return FALSE;
     }
+
+  if (!!color_state_params->output_xyz != !!other_color_state_params->output_xyz ||
+      (color_state_params->output_xyz &&
+       memcmp (color_state_params->output_xyz,
+               other_color_state_params->output_xyz, 9 * sizeof (float)) != 0))
+    return FALSE;
+
+  if (!!color_state_params->output_curves != !!other_color_state_params->output_curves ||
+      (color_state_params->output_curves &&
+       !g_bytes_equal (color_state_params->output_curves,
+                       other_color_state_params->output_curves)))
+    return FALSE;
 
   if (color_state_params->sdr_capture != other_color_state_params->sdr_capture)
     return FALSE;
@@ -599,8 +616,27 @@ ClutterColorState *
 clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,
                                                const float              scales[3])
 {
+  return clutter_color_state_params_with_output_calibration (params, scales,
+                                                              NULL, NULL);
+}
+
+ClutterColorState *
+clutter_color_state_params_with_output_calibration (ClutterColorStateParams *params,
+                                                    const float              scales[3],
+                                                    const float             *xyz,
+                                                    GBytes                  *curves)
+{
   ClutterContext *context;
   ClutterColorState *state;
+
+  if (curves)
+    {
+      gsize size = g_bytes_get_size (curves);
+
+      g_return_val_if_fail (size % (3 * sizeof (float)) == 0 &&
+                            size >= 6 * sizeof (float) &&
+                            size <= 3 * 4096 * sizeof (float), NULL);
+    }
 
   g_return_val_if_fail (params->eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
                         params->eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
@@ -617,7 +653,24 @@ clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,
   for (int i = 0; i < 3; i++)
     CLUTTER_COLOR_STATE_PARAMS (state)->output_scales[i] = scales[i];
 
+  if (xyz)
+    CLUTTER_COLOR_STATE_PARAMS (state)->output_xyz = g_memdup2 (xyz, 9 * sizeof (float));
+  if (curves)
+    CLUTTER_COLOR_STATE_PARAMS (state)->output_curves = g_bytes_ref (curves);
+
   return state;
+}
+
+const float *
+clutter_color_state_params_get_output_xyz (ClutterColorStateParams *params)
+{
+  return params->output_xyz;
+}
+
+GBytes *
+clutter_color_state_params_get_output_curves (ClutterColorStateParams *params)
+{
+  return params->output_curves;
 }
 
 const float *
