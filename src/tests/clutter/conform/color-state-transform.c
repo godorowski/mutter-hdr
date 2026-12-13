@@ -1473,7 +1473,74 @@ test_hlg_destinations (void)
     }
 }
 
+static void
+test_hdr_output_profile (void)
+{
+  const float neutral[] = { 1, 1, 1 };
+  const float xyz[] = { 1, 0.05f, 0, 0, 1, 0, 0, 0, 1 };
+  const float curves[] = { 0, 0.375f, 0.75f, 0, 0.5f, 1, 0, 0.25f, 1 };
+  g_autoptr (GBytes) lut = g_bytes_new (curves, sizeof (curves));
+  g_autoptr (ClutterColorState) source = create_hdr_state (FALSE, 0, 0, 203);
+  g_autoptr (ClutterColorState) output = create_hdr_state (TRUE, 600, 0, 203);
+  ClutterColorStateParams *params = CLUTTER_COLOR_STATE_PARAMS (output);
+  g_autoptr (ClutterColorState) calibrated =
+    clutter_color_state_params_with_output_calibration (params, neutral, xyz, lut);
+  g_autoptr (ClutterColorState) matrix_only =
+    clutter_color_state_params_with_output_calibration (params, neutral, xyz, NULL);
+  g_autoptr (ClutterColorState) lut_only =
+    clutter_color_state_params_with_output_calibration (params, neutral, NULL, lut);
+  float q = encode_pq (100);
+  const float input[][4] = {
+    { 0, 0, 0, 0 },
+    { q, q, q, 1 },
+    { q / 2, q / 2, q / 2, 0.5f },
+  };
+  /* X' = X + 0.05 Y. The first column of XYZ to BT.2020 gives
+   * the RGB delta for a neutral 100 cd/m² patch. */
+  const float expected[] = {
+    0.75f * encode_pq (100 + 5 * 1.71665),
+    encode_pq (100 - 5 * 0.66668),
+    1.5f * encode_pq (100 + 5 * 0.01764) - 0.5f,
+  };
+  float result[G_N_ELEMENTS (input)][4];
+
+  g_assert_false (clutter_color_state_equals (matrix_only, calibrated));
+  g_assert_false (clutter_color_state_equals (lut_only, calibrated));
+  g_assert_true (clutter_color_pipeline_shader_needs_color_state (source, lut_only, 0));
+  g_assert_true (clutter_color_pipeline_shader_needs_color_state (source, matrix_only, 0));
+
+  check_shader_pixels (source, calibrated, input, result, G_N_ELEMENTS (input));
+  for (int i = 0; i < G_N_ELEMENTS (input); i++)
+    {
+      g_assert_cmpfloat (result[i][3], ==, input[i][3]);
+      for (int c = 0; c < 3; c++)
+        g_assert_cmpfloat_with_epsilon (result[i][c], expected[c] * input[i][3],
+                                        0.0003f);
+    }
+
+  for (int linear = 0; linear <= 1; linear++)
+    {
+      g_autoptr (ClutterColorState) blend =
+        clutter_color_state_get_blending (calibrated, linear);
+      g_autoptr (ClutterColorState) original =
+        clutter_color_state_get_blending (output, linear);
+      float pixels[G_N_ELEMENTS (input)][4];
+
+      g_assert_true (clutter_color_state_equals (blend, original));
+      check_shader_pixels (source, blend, input, pixels, G_N_ELEMENTS (input));
+      check_shader_pixels (blend, calibrated, pixels, result, G_N_ELEMENTS (input));
+      for (int c = 0; c < 3; c++)
+        g_assert_cmpfloat_with_epsilon (result[1][c], expected[c], 0.0003f);
+    }
+
+  check_shader_pixels (source, lut_only, input, result, G_N_ELEMENTS (input));
+  g_assert_cmpfloat_with_epsilon (result[1][0], 0.75f * q, 0.0003f);
+  g_assert_cmpfloat_with_epsilon (result[1][1], q, 0.0003f);
+  g_assert_cmpfloat_with_epsilon (result[1][2], 1.5f * q - 0.5f, 0.0003f);
+}
+
 CLUTTER_TEST_SUITE (
+  CLUTTER_TEST_UNIT ("/color-state-transform/hdr-output-profile", test_hdr_output_profile)
   CLUTTER_TEST_UNIT ("/color-state-transform/hlg-reference", test_hlg_reference)
   CLUTTER_TEST_UNIT ("/color-state-transform/hlg-destinations", test_hlg_destinations)
   CLUTTER_TEST_UNIT ("/color-state-transform/hdr-sdr-capture", test_hdr_sdr_capture)
