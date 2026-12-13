@@ -22,6 +22,9 @@
 #include <gio/gio.h>
 #include <unistd.h>
 
+#include "backends/meta-backend-private.h"
+#include "backends/meta-monitor-manager-private.h"
+#include "backends/meta-virtual-monitor.h"
 #include "meta/meta-backend.h"
 #include "meta/util.h"
 #include "tests/meta-test-utils.h"
@@ -95,7 +98,8 @@ read_line_async (GDataInputStream *client_stdout,
 }
 
 static void
-run_screen_cast_test_client (const char *client_name)
+run_screen_cast_test_client (const char *client_name,
+                             const char *arg)
 {
   g_autoptr (GSubprocess) subprocess = NULL;
   g_autoptr (GDataInputStream) client_stdout = NULL;
@@ -103,7 +107,7 @@ run_screen_cast_test_client (const char *client_name)
 
   meta_add_verbose_topic (META_DEBUG_SCREEN_CAST);
   subprocess = meta_launch_test_executable (G_SUBPROCESS_FLAGS_STDOUT_PIPE,
-                                            client_name,
+                                            client_name, arg,
                                             NULL);
 
   client_stdout =
@@ -121,18 +125,61 @@ run_screen_cast_test_client (const char *client_name)
 static void
 meta_test_screen_cast_record_virtual (void)
 {
-  run_screen_cast_test_client ("mutter-screen-cast-client");
+  run_screen_cast_test_client ("mutter-screen-cast-client", NULL);
 }
 
 static void
 meta_test_screen_cast_record_virtual_driver (void)
 {
-  run_screen_cast_test_client ("mutter-screen-cast-client-driver");
+  run_screen_cast_test_client ("mutter-screen-cast-client-driver", NULL);
+}
+
+static void
+meta_test_screen_cast_hdr_to_sdr (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  MetaMonitorManager *manager = meta_backend_get_monitor_manager (backend);
+  MetaDebugControl *debug = meta_context_get_debug_control (test_context);
+  ClutterActor *stage = meta_backend_get_stage (backend);
+  ClutterContext *context = clutter_actor_get_context (stage);
+  g_autoptr (ClutterColorState) pq =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_BT2020,
+                                    CLUTTER_TRANSFER_FUNCTION_PQ);
+  MetaVirtualMonitor *monitor;
+  ClutterActor *row;
+  const uint8_t codes[] = { 124, 148, 192, 230 };
+
+  g_object_set (debug, "force-hdr", TRUE, NULL);
+  monitor = meta_create_test_monitor (test_context, 320, 200, 60);
+  row = clutter_actor_new ();
+  clutter_actor_set_size (row, 320, 200);
+  clutter_actor_add_child (stage, row);
+  for (int i = 0; i < G_N_ELEMENTS (codes); i++)
+    {
+      ClutterActor *patch = clutter_actor_new ();
+      CoglColor color = { codes[i], codes[i], codes[i], 255 };
+
+      clutter_actor_set_background_color (patch, &color);
+      clutter_actor_set_color_state (patch, pq);
+      clutter_actor_set_size (patch, 80, 200);
+      clutter_actor_set_position (patch, i * 80, 0);
+      clutter_actor_add_child (row, patch);
+    }
+
+  meta_wait_for_update (test_context);
+  run_screen_cast_test_client ("mutter-screen-cast-client", "--hdr-monitor");
+
+  clutter_actor_destroy (row);
+  g_object_unref (monitor);
+  meta_monitor_manager_reload (manager);
+  g_object_set (debug, "force-hdr", FALSE, NULL);
 }
 
 static void
 init_tests (void)
 {
+  g_test_add_func ("/backends/native/screen-cast/hdr-to-sdr",
+                   meta_test_screen_cast_hdr_to_sdr);
   g_test_add_func ("/backends/native/screen-cast/record-virtual",
                    meta_test_screen_cast_record_virtual);
   g_test_add_func ("/backends/native/screen-cast/record-virtual-driver",

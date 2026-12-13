@@ -1689,6 +1689,82 @@ apply_night_light_temperature (MetaColorDevice *color_device,
 }
 
 static void
+meta_test_hdr_night_light (void)
+{
+  MetaBackend *backend = meta_context_get_backend (test_context);
+  MetaMonitorManager *manager = meta_backend_get_monitor_manager (backend);
+  MetaColorManager *colors = meta_backend_get_color_manager (backend);
+  MetaDebugControl *debug = meta_context_get_debug_control (test_context);
+
+  for (int i = 0; i < 3; i++)
+    {
+      MonitorTestCaseSetup setup = base_monitor_setup;
+      MetaMonitorTestSetup *test_setup;
+      MetaMonitor *monitor;
+      MetaColorDevice *device;
+      MetaOutput *output;
+      MetaCrtcTest *crtc;
+      ClutterColorState *render;
+      g_autoptr (ClutterColorState) advertised = NULL;
+      const float *scales;
+      float r, g, b;
+
+      setup.crtcs[0].disable_gamma_lut = i != 0;
+      setup.crtcs[0].enable_ctm = i == 1;
+      setup.outputs[0].serial = "hdr-night-light";
+      test_setup = meta_create_monitor_test_setup (backend, &setup,
+                                                   MONITOR_TEST_FLAG_NO_STORED);
+      meta_monitor_manager_test_emulate_hotplug (META_MONITOR_MANAGER_TEST (manager),
+                                                 test_setup);
+      monitor = meta_monitor_manager_get_monitors (manager)->data;
+      device = meta_color_manager_get_color_device (colors, monitor);
+      while (!meta_color_device_is_ready (device))
+        g_main_context_iteration (NULL, TRUE);
+
+      output = meta_monitor_get_main_output (monitor);
+      crtc = META_CRTC_TEST (meta_output_get_assigned_crtc (output));
+
+      /* Start warm in SDR to exercise clearing the old hardware state. */
+      if (i != 2)
+        apply_night_light_temperature (device, 4200, TRUE);
+      g_object_set (debug, "force-hdr", TRUE, NULL);
+      advertised = g_object_ref (meta_color_device_get_color_state (device));
+      apply_night_light_temperature (device, 3900, TRUE);
+      render = meta_color_device_get_render_color_state (device);
+      g_assert_true (advertised == meta_color_device_get_color_state (device));
+      g_assert_false (clutter_color_state_equals (advertised, render));
+      scales = clutter_color_state_params_get_output_scales (
+        CLUTTER_COLOR_STATE_PARAMS (render));
+      g_assert_cmpfloat (scales[0], <=, 1.0f);
+      g_assert_cmpfloat (scales[0], >, scales[1]);
+      g_assert_cmpfloat (scales[1], >, scales[2]);
+      g_assert_cmpfloat (scales[2], >, 0.0f);
+      if (i == 0)
+        assert_gamma_lut_scales (crtc, 1, 1, 1);
+      else if (i == 1)
+        assert_ctm_scales (meta_crtc_test_peek_ctm (crtc), 1, 1, 1);
+
+      /* Disabling Night Light restores the unmodified output description. */
+      apply_night_light_temperature (device, 6500, FALSE);
+      g_assert_true (advertised == meta_color_device_get_render_color_state (device));
+      if (i != 2)
+        apply_night_light_temperature (device, 4300, TRUE);
+      g_object_set (debug, "force-hdr", FALSE, NULL);
+      g_assert_true (meta_color_device_get_render_color_state (device) ==
+                     meta_color_device_get_color_state (device));
+      if (i != 2)
+        {
+          meta_color_get_temperature_rgb_scales (4300, &r, &g, &b);
+          if (i == 0)
+            assert_gamma_lut_scales (crtc, r, g, b);
+          else
+            assert_ctm_scales (meta_crtc_test_peek_ctm (crtc), r, g, b);
+          apply_night_light_temperature (device, 6500, FALSE);
+        }
+    }
+}
+
+static void
 meta_test_color_management_night_light_prefer_gamma_lut (void)
 {
   MetaBackend *backend = meta_context_get_backend (test_context);
@@ -1980,6 +2056,8 @@ init_tests (void)
                   meta_test_color_management_night_light_ctm_fallback);
   add_color_test ("/color-management/night-light/ctm-scale-clamping",
                   meta_test_color_management_ctm_scale_clamping);
+  add_color_test ("/color-management/night-light/hdr",
+                  meta_test_hdr_night_light);
   add_color_test ("/color-management/night-light/supported",
                   meta_test_color_management_night_light_supported);
 }

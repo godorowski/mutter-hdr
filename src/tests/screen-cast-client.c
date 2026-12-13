@@ -45,6 +45,42 @@ stream_wait_for_streaming (Stream *stream)
     g_main_context_iteration (NULL, TRUE);
 }
 
+static void
+check_hdr_monitor (void)
+{
+  ScreenCast *screen_cast = screen_cast_new ();
+  Session *session = screen_cast_create_session (NULL, screen_cast);
+  Stream *stream = session_record_monitor (session, NULL, CURSOR_MODE_HIDDEN);
+  /* ST 2084 codes 124, 148, 192, 230 at 8 bits, mapped onto the
+   * SDR shoulder and encoded with the stream's gamma 2.2 curve. */
+  const int expected[] = { 167, 243, 254, 255 };
+  struct spa_data *plane;
+  const uint8_t *row;
+
+  session_start (session);
+  stream_wait_for_render (stream);
+  g_assert_cmpint (stream->spa_format.format, ==, SPA_VIDEO_FORMAT_BGRx);
+  g_assert_cmpint (stream->spa_format.size.width, ==, 320);
+  g_assert_cmpint (stream->spa_format.size.height, ==, 200);
+  g_assert_nonnull (stream->buffer);
+  plane = &stream->buffer->buffer->datas[0];
+  g_assert_nonnull (plane->data);
+  row = (const uint8_t *) plane->data + plane->chunk->offset +
+        100 * plane->chunk->stride;
+  for (int i = 0; i < G_N_ELEMENTS (expected); i++)
+    {
+      const uint8_t *pixel = row + (i * 80 + 40) * 4;
+
+      for (int c = 0; c < 3; c++)
+        g_assert_cmpint (ABS (pixel[c] - expected[i]), <=, 2);
+    }
+
+  session_stop (session);
+  stream_free (stream);
+  session_free (session);
+  screen_cast_free (screen_cast);
+}
+
 int
 main (int    argc,
       char **argv)
@@ -58,6 +94,13 @@ main (int    argc,
 
   g_debug ("Initializing PipeWire");
   init_pipewire ();
+
+  if (argc == 2 && g_str_equal (argv[1], "--hdr-monitor"))
+    {
+      check_hdr_monitor ();
+      release_pipewire ();
+      return EXIT_SUCCESS;
+    }
 
   g_debug ("Creating screen cast session");
   remote_desktop = remote_desktop_new ();
