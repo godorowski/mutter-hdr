@@ -46,6 +46,9 @@ META_EXPORT_TEST
 ClutterColorState * meta_color_device_get_color_state (MetaColorDevice *color_device);
 
 META_EXPORT_TEST
+ClutterColorState * meta_color_device_get_render_color_state (MetaColorDevice *color_device);
+
+META_EXPORT_TEST
 MetaColorProfile * meta_color_device_get_device_profile (MetaColorDevice *color_device);
 
 META_EXPORT_TEST

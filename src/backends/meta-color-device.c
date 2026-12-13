@@ -23,6 +23,7 @@
 #include "backends/meta-color-device.h"
 
 #include <colord.h>
+#include <math.h>
 
 #include "backends/meta-backend-private.h"
 #include "backends/meta-color-device.h"
@@ -80,6 +81,7 @@ struct _MetaColorDevice
   GCancellable *cancellable;
 
   ClutterColorState *color_state;
+  ClutterColorState *night_light_state;
 
   PendingState pending_state;
   gboolean is_ready;
@@ -327,6 +329,7 @@ meta_color_device_dispose (GObject *object)
   g_clear_object (&color_device->cd_device);
   g_clear_object (&color_device->hdr_settings);
   g_clear_object (&color_device->monitor);
+  g_clear_object (&color_device->night_light_state);
   g_clear_object (&color_device->color_state);
 
   G_OBJECT_CLASS (meta_color_device_parent_class)->dispose (object);
@@ -834,6 +837,63 @@ apply_hdr_calibration (MetaColorDevice               *device,
     }
 }
 
+/* Match the neutral tint produced by the SDR gamma 2.2 ramp, converted
+ * to linear BT.2020. Multiplying PQ code values would give different
+ * channel ratios at different brightness levels. */
+static void
+get_hdr_temperature_scales (unsigned int  temperature,
+                            float         scales[3])
+{
+  ClutterColorimetry srgb = {
+    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
+    .colorspace = CLUTTER_COLORSPACE_SRGB,
+  };
+  ClutterColorimetry bt2020 = {
+    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
+    .colorspace = CLUTTER_COLORSPACE_BT2020,
+  };
+  graphene_matrix_t to_xyz, from_xyz;
+  graphene_vec3_t white, xyz, adapted;
+  float r, g, b;
+
+  meta_color_get_temperature_rgb_scales (temperature, &r, &g, &b);
+  graphene_vec3_init (&white, powf (r, 2.2f), powf (g, 2.2f), powf (b, 2.2f));
+  clutter_colorimetry_to_XYZ (&srgb, &to_xyz);
+  clutter_colorimetry_from_XYZ (&bt2020, &from_xyz);
+  graphene_matrix_transform_vec3 (&to_xyz, &white, &xyz);
+  graphene_matrix_transform_vec3 (&from_xyz, &xyz, &adapted);
+  graphene_vec3_to_float (&adapted, scales);
+}
+
+/* Keep temperature changes out of Wayland output descriptions and
+ * capture targets. Only renderer views use the calibrated state. */
+static UpdateResult
+update_hdr_night_light (MetaColorDevice *device)
+{
+  MetaColorManager *manager = device->color_manager;
+  unsigned int temperature = meta_color_manager_get_temperature (manager);
+  ClutterColorStateParams *params = CLUTTER_COLOR_STATE_PARAMS (device->color_state);
+  const ClutterEOTF *eotf = clutter_color_state_params_get_eotf (params);
+  g_autoptr (ClutterColorState) state = NULL;
+
+  if (eotf->type == CLUTTER_EOTF_TYPE_NAMED &&
+      eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
+      !device->is_calibrating &&
+      temperature != meta_color_manager_get_default_temperature (manager))
+    {
+      float scales[3];
+
+      get_hdr_temperature_scales (temperature, scales);
+      state = clutter_color_state_params_with_output_scales (params, scales);
+    }
+
+  if (clutter_color_state_equals (device->night_light_state, state))
+    return 0;
+
+  g_set_object (&device->night_light_state, state);
+  return UPDATE_RESULT_CALIBRATION;
+}
+
 static UpdateResult
 update_color_state (MetaColorDevice *color_device)
 {
@@ -884,6 +944,7 @@ update_color_state (MetaColorDevice *color_device)
       result |= UPDATE_RESULT_COLOR_STATE;
     }
 
+  result |= update_hdr_night_light (color_device);
   return result;
 }
 
@@ -1580,6 +1641,15 @@ meta_color_device_get_color_state (MetaColorDevice *color_device)
   return color_device->color_state;
 }
 
+ClutterColorState *
+meta_color_device_get_render_color_state (MetaColorDevice *color_device)
+{
+  if (color_device->night_light_state)
+    return color_device->night_light_state;
+
+  return color_device->color_state;
+}
+
 MetaColorProfile *
 meta_color_device_get_device_profile (MetaColorDevice *color_device)
 {
@@ -1606,6 +1676,7 @@ update_white_point (MetaColorDevice *color_device)
   MetaColorProfile *color_profile;
   size_t lut_size;
   unsigned int temperature;
+  const ClutterEOTF *eotf;
   gboolean is_identity;
   gboolean applied = FALSE;
 
@@ -1621,6 +1692,17 @@ update_white_point (MetaColorDevice *color_device)
     temperature = meta_color_manager_get_default_temperature (color_manager);
   else
     temperature = meta_color_manager_get_temperature (color_manager);
+
+  /* Reset any SDR LUT or CTM on entry to HDR. Never apply an SDR
+   * calibration curve or a second temperature adjustment over PQ. */
+  eotf = clutter_color_state_params_get_eotf (
+    CLUTTER_COLOR_STATE_PARAMS (color_device->color_state));
+  if (eotf->type == CLUTTER_EOTF_TYPE_NAMED &&
+      eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
+    {
+      color_profile = NULL;
+      temperature = meta_color_manager_get_default_temperature (color_manager);
+    }
 
   /* Without a profile the ramp comes from the temperature alone, and at the
    * default temperature it is a bit-exact identity. Programming that would
@@ -1709,8 +1791,8 @@ do_update (MetaColorDevice *color_device)
   if (!meta_monitor_is_active (monitor))
     return;
 
-  result |= update_white_point (color_device);
   result |= update_color_state (color_device);
+  result |= update_white_point (color_device);
 
   if (result & UPDATE_RESULT_CALIBRATION)
     g_signal_emit (color_device, signals[CALIBRATION_CHANGED], 0);

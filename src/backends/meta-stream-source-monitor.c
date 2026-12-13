@@ -60,6 +60,9 @@ struct _MetaStreamSourceMonitor
 
   guint maybe_record_idle_id;
 
+  ClutterColorState *sdr_capture;
+  ClutterColorState *blend_source;
+  ClutterColorState *blend_target;
   CoglPipeline *blending_pipeline;
   CoglFramebuffer *blending_framebuffer;
 };
@@ -539,6 +542,56 @@ meta_stream_source_monitor_disable (MetaStreamSource *source)
   g_clear_handle_id (&source_monitor->maybe_record_idle_id, mtk_source_remove);
 }
 
+/* A monitor can change modes without renegotiating the PipeWire stream.
+ * Select the recording target at paint time, independently of Night Light,
+ * EDID primaries and the monitor's peak/white overrides. */
+static ClutterColorState *
+get_capture_color_state (MetaStreamSourceMonitor *source_monitor)
+{
+  MetaStreamSource *source = META_STREAM_SOURCE (source_monitor);
+  ClutterColorState *state = meta_stream_source_get_color_state (source);
+  MetaBackend *backend = get_backend (source_monitor);
+  MetaColorManager *manager = meta_backend_get_color_manager (backend);
+  MetaColorDevice *device;
+  ClutterColorState *output;
+  ClutterColorStateParams *params;
+  const ClutterColorimetry *colorimetry;
+  const ClutterEOTF *eotf;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (state))
+    return state;
+
+  params = CLUTTER_COLOR_STATE_PARAMS (state);
+  colorimetry = clutter_color_state_params_get_colorimetry (params);
+  eotf = clutter_color_state_params_get_eotf (params);
+  if (colorimetry->type != CLUTTER_COLORIMETRY_TYPE_COLORSPACE ||
+      colorimetry->colorspace != CLUTTER_COLORSPACE_SRGB ||
+      eotf->type != CLUTTER_EOTF_TYPE_NAMED ||
+      eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_GAMMA22)
+    return state;
+
+  device = meta_color_manager_get_color_device (manager,
+                                                get_monitor (source_monitor));
+  if (!device)
+    return state;
+
+  output = meta_color_device_get_color_state (device);
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (output))
+    return state;
+
+  eotf = clutter_color_state_params_get_eotf (CLUTTER_COLOR_STATE_PARAMS (output));
+  if (eotf->type != CLUTTER_EOTF_TYPE_NAMED ||
+      eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_PQ)
+    return state;
+
+  if (!source_monitor->sdr_capture)
+    source_monitor->sdr_capture =
+      clutter_color_state_params_new_for_sdr_capture (
+        meta_backend_get_clutter_context (backend));
+
+  return source_monitor->sdr_capture;
+}
+
 static gboolean
 meta_stream_source_monitor_record_to_buffer (MetaStreamSource      *source,
                                              MetaStreamRecordFlag   flags,
@@ -557,7 +610,7 @@ meta_stream_source_monitor_record_to_buffer (MetaStreamSource      *source,
   MetaLogicalMonitor *logical_monitor;
   GList *outputs;
   float scale;
-  ClutterColorState *color_state;
+  ClutterColorState *color_state = get_capture_color_state (source_monitor);
 
   monitor = get_monitor (source_monitor);
   outputs = meta_monitor_get_outputs (monitor);
@@ -580,10 +633,12 @@ meta_stream_source_monitor_record_to_buffer (MetaStreamSource      *source,
       crtc = meta_output_get_assigned_crtc (outputs->data);
       renderer_view = meta_renderer_get_view_for_crtc (renderer, crtc);
       stage_view = CLUTTER_STAGE_VIEW (renderer_view);
-      framebuffer = clutter_stage_view_get_framebuffer (stage_view);
+      /* A raw readback bypasses color conversion. Repaint on mismatch,
+       * just as for the DMA-BUF blit path below. */
+      if (clutter_color_state_equals (color_state,
+                                      clutter_stage_view_get_color_state (stage_view)))
+        framebuffer = clutter_stage_view_get_framebuffer (stage_view);
     }
-
-  color_state = meta_stream_source_get_color_state (source);
 
   return meta_stream_source_paint_to_buffer (source,
                                              color_state,
@@ -615,7 +670,11 @@ ensure_blending_pipeline (MetaStreamSourceMonitor  *source_monitor,
   g_autoptr (CoglOffscreen) offscreen = NULL;
   g_autoptr (CoglPipeline) pipeline = NULL;
 
-  if (source_monitor->blending_pipeline && source_monitor->blending_framebuffer)
+  if (source_monitor->blending_pipeline && source_monitor->blending_framebuffer &&
+      cogl_framebuffer_get_width (source_monitor->blending_framebuffer) == width &&
+      cogl_framebuffer_get_height (source_monitor->blending_framebuffer) == height &&
+      clutter_color_state_equals (source_monitor->blend_source, blending_color_state) &&
+      clutter_color_state_equals (source_monitor->blend_target, target_color_state))
     {
       *blending_pipeline = source_monitor->blending_pipeline;
       *blending_framebuffer = source_monitor->blending_framebuffer;
@@ -656,6 +715,8 @@ ensure_blending_pipeline (MetaStreamSourceMonitor  *source_monitor,
                                                  target_color_state,
                                                  CLUTTER_COLOR_STATE_TRANSFORM_OPAQUE);
 
+  g_set_object (&source_monitor->blend_source, blending_color_state);
+  g_set_object (&source_monitor->blend_target, target_color_state);
   g_set_object (&source_monitor->blending_pipeline, pipeline);
   g_set_object (&source_monitor->blending_framebuffer,
                 COGL_FRAMEBUFFER (offscreen));
@@ -688,7 +749,7 @@ meta_stream_source_monitor_record_to_framebuffer (MetaStreamSource      *source,
   float view_scale;
   GList *outputs;
   ClutterColorState *target_color_state =
-    meta_stream_source_get_color_state (source);
+    get_capture_color_state (source_monitor);
   ClutterColorState *view_color_state;
   ClutterColorState *output_color_state;
 
@@ -1134,6 +1195,9 @@ meta_stream_source_monitor_finalize (GObject *object)
   MetaStreamSourceMonitor *source_monitor = META_STREAM_SOURCE_MONITOR (object);
 
   g_clear_pointer (&source_monitor->formats, g_array_unref);
+  g_clear_object (&source_monitor->sdr_capture);
+  g_clear_object (&source_monitor->blend_source);
+  g_clear_object (&source_monitor->blend_target);
   g_clear_object (&source_monitor->blending_pipeline);
   g_clear_object (&source_monitor->blending_framebuffer);
 

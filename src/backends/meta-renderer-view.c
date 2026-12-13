@@ -85,7 +85,7 @@ set_color_states (MetaRendererView *view)
 
   g_return_if_fail (priv->color_device != NULL);
 
-  output_color_state = meta_color_device_get_color_state (priv->color_device);
+  output_color_state = meta_color_device_get_render_color_state (priv->color_device);
 
   force_linear = meta_debug_control_is_linear_blending_forced (debug_control);
   view_color_state = clutter_color_state_get_blending (output_color_state,
@@ -117,6 +117,16 @@ on_color_state_changed (MetaColorDevice  *color_device,
                         MetaRendererView *view)
 {
   set_color_states (view);
+}
+
+static void
+on_calibration_changed (MetaColorDevice  *color_device,
+                        MetaRendererView *view)
+{
+  /* Temperature alone leaves the scene and blend buffer unchanged. */
+  clutter_stage_view_set_output_color_state (
+    CLUTTER_STAGE_VIEW (view),
+    meta_color_device_get_render_color_state (color_device));
 }
 
 static gboolean
@@ -200,6 +210,9 @@ meta_renderer_view_constructed (GObject *object)
     {
       set_color_states (view);
 
+      g_signal_connect_object (priv->color_device, "calibration-changed",
+                               G_CALLBACK (on_calibration_changed),
+                               view, G_CONNECT_DEFAULT);
       g_signal_connect_object (priv->color_device, "color-state-changed",
                                G_CALLBACK (on_color_state_changed),
                                view,

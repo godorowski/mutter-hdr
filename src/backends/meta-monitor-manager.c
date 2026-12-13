@@ -1274,6 +1274,16 @@ update_night_light_supported (MetaMonitorManager *manager)
         }
     }
 
+  /* The HDR renderer can adjust white even without a hardware LUT or CTM. */
+  for (l = manager->monitors; !night_light_supported && l; l = l->next)
+    {
+      MetaMonitor *monitor = l->data;
+
+      if (meta_monitor_is_active (monitor) &&
+          meta_monitor_get_color_mode (monitor) == META_COLOR_MODE_BT2100)
+        night_light_supported = TRUE;
+    }
+
   if (priv->night_light_supported == night_light_supported)
     return;
 
@@ -1334,6 +1344,7 @@ meta_monitor_manager_notify_monitors_changed (MetaMonitorManager *manager)
   ensure_monitor_color_devices (manager);
   ensure_monitor_backlights (manager);
 
+  update_night_light_supported (manager);
   update_has_external_monitor (manager);
   update_backlight (manager, TRUE);
 
