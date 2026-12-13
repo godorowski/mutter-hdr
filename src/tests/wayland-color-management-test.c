@@ -260,6 +260,24 @@ color_management (void)
   check_windows_luminance (scrgb, color_state);
   emit_sync_event (7);
 
+  for (int i = 0; i < 2; i++)
+    {
+      wait_for_sync_point (8 + i);
+      color_state = get_window_color_state (test_window);
+      color_state_params = CLUTTER_COLOR_STATE_PARAMS (color_state);
+      colorimetry = clutter_color_state_params_get_colorimetry (color_state_params);
+      g_assert_cmpuint (colorimetry->type, ==, CLUTTER_COLORIMETRY_TYPE_COLORSPACE);
+      g_assert_cmpuint (colorimetry->colorspace, ==, CLUTTER_COLORSPACE_BT2020);
+      eotf = clutter_color_state_params_get_eotf (color_state_params);
+      g_assert_cmpuint (eotf->type, ==, CLUTTER_EOTF_TYPE_NAMED);
+      g_assert_cmpuint (eotf->tf_name, ==, CLUTTER_TRANSFER_FUNCTION_HLG);
+      lum = clutter_color_state_params_get_luminance (color_state_params);
+      g_assert_cmpfloat_with_epsilon (lum->min, i ? 0.01f : 0.005f, TEST_COLOR_EPSILON);
+      g_assert_cmpfloat (lum->max, ==, i ? 800.0f : 1000.0f);
+      g_assert_cmpfloat (lum->ref, ==, i ? 180.0f : 203.0f);
+      emit_sync_event (8 + i);
+    }
+
   meta_wayland_test_client_finish (wayland_test_client);
 }
 

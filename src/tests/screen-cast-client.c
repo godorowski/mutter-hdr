@@ -51,11 +51,12 @@ check_hdr_monitor (void)
   ScreenCast *screen_cast = screen_cast_new ();
   Session *session = screen_cast_create_session (NULL, screen_cast);
   Stream *stream = session_record_monitor (session, NULL, CURSOR_MODE_HIDDEN);
-  /* ST 2084 codes 124, 148, 192, 230 at 8 bits, mapped onto the
-   * SDR shoulder and encoded with the stream's gamma 2.2 curve. */
-  const int expected[] = { 167, 243, 254, 255 };
+  /* Reference results after SDR tone mapping and gamma 2.2 encoding. */
+  const int expected[][4] = {
+    { 167, 243, 254, 255 }, /* PQ codes 124, 148, 192, 230 */
+    { 64, 136, 243, 255 },  /* HLG codes 64, 128, 191, 255 */
+  };
   struct spa_data *plane;
-  const uint8_t *row;
 
   session_start (session);
   stream_wait_for_render (stream);
@@ -65,14 +66,18 @@ check_hdr_monitor (void)
   g_assert_nonnull (stream->buffer);
   plane = &stream->buffer->buffer->datas[0];
   g_assert_nonnull (plane->data);
-  row = (const uint8_t *) plane->data + plane->chunk->offset +
-        100 * plane->chunk->stride;
-  for (int i = 0; i < G_N_ELEMENTS (expected); i++)
+  for (int y = 0; y < G_N_ELEMENTS (expected); y++)
     {
-      const uint8_t *pixel = row + (i * 80 + 40) * 4;
+      const uint8_t *row = (const uint8_t *) plane->data + plane->chunk->offset +
+                           (y * 100 + 50) * plane->chunk->stride;
 
-      for (int c = 0; c < 3; c++)
-        g_assert_cmpint (ABS (pixel[c] - expected[i]), <=, 2);
+      for (int x = 0; x < G_N_ELEMENTS (expected[y]); x++)
+        {
+          const uint8_t *pixel = row + (x * 80 + 40) * 4;
+
+          for (int c = 0; c < 3; c++)
+            g_assert_cmpint (ABS (pixel[c] - expected[y][x]), <=, 2);
+        }
     }
 
   session_stop (session);

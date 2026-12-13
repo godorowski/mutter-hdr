@@ -145,31 +145,42 @@ meta_test_screen_cast_hdr_to_sdr (void)
   g_autoptr (ClutterColorState) pq =
     clutter_color_state_params_new (context, CLUTTER_COLORSPACE_BT2020,
                                     CLUTTER_TRANSFER_FUNCTION_PQ);
+  g_autoptr (ClutterColorState) hlg =
+    clutter_color_state_params_new (context, CLUTTER_COLORSPACE_BT2020,
+                                    CLUTTER_TRANSFER_FUNCTION_HLG);
+  ClutterColorState *states[] = { pq, hlg };
   MetaVirtualMonitor *monitor;
-  ClutterActor *row;
-  const uint8_t codes[] = { 124, 148, 192, 230 };
+  ClutterActor *chart;
+  const uint8_t codes[][4] = {
+    { 124, 148, 192, 230 },
+    { 64, 128, 191, 255 },
+  };
 
   g_object_set (debug, "force-hdr", TRUE, NULL);
   monitor = meta_create_test_monitor (test_context, 320, 200, 60);
-  row = clutter_actor_new ();
-  clutter_actor_set_size (row, 320, 200);
-  clutter_actor_add_child (stage, row);
-  for (int i = 0; i < G_N_ELEMENTS (codes); i++)
+  chart = clutter_actor_new ();
+  clutter_actor_set_size (chart, 320, 200);
+  clutter_actor_add_child (stage, chart);
+  for (int y = 0; y < G_N_ELEMENTS (codes); y++)
     {
-      ClutterActor *patch = clutter_actor_new ();
-      CoglColor color = { codes[i], codes[i], codes[i], 255 };
+      for (int x = 0; x < G_N_ELEMENTS (codes[y]); x++)
+        {
+          ClutterActor *patch = clutter_actor_new ();
+          uint8_t code = codes[y][x];
+          CoglColor color = { code, code, code, 255 };
 
-      clutter_actor_set_background_color (patch, &color);
-      clutter_actor_set_color_state (patch, pq);
-      clutter_actor_set_size (patch, 80, 200);
-      clutter_actor_set_position (patch, i * 80, 0);
-      clutter_actor_add_child (row, patch);
+          clutter_actor_set_background_color (patch, &color);
+          clutter_actor_set_color_state (patch, states[y]);
+          clutter_actor_set_size (patch, 80, 100);
+          clutter_actor_set_position (patch, x * 80, y * 100);
+          clutter_actor_add_child (chart, patch);
+        }
     }
 
   meta_wait_for_update (test_context);
   run_screen_cast_test_client ("mutter-screen-cast-client", "--hdr-monitor");
 
-  clutter_actor_destroy (row);
+  clutter_actor_destroy (chart);
   g_object_unref (monitor);
   meta_monitor_manager_reload (manager);
   g_object_set (debug, "force-hdr", FALSE, NULL);
