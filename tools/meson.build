@@ -1,4 +1,12 @@
 install_data(
+  'hdr-calibrate.py',
+  rename: 'mutter-hdr-calibrate',
+  install_dir: bindir,
+  install_mode: 'rwxr-xr-x',
+  install_tag: 'runtime',
+)
+
+install_data(
   'gdctl',
   install_dir: bindir,
 )

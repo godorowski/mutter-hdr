@@ -4,6 +4,9 @@
 
 import argparse
 from pathlib import Path
+import select
+import stat
+import time
 import struct
 import sys
 
@@ -175,6 +178,8 @@ def parse_profile(data):
 
 
 def read_profile(path):
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("Select a regular ICC profile file.")
     with path.open("rb") as stream:
         data = stream.read(MAX_ICC_SIZE + 1)
     if len(data) > MAX_ICC_SIZE:
@@ -202,15 +207,53 @@ def describe_profile(profile):
             f"{len(curves) // 3} curve entries per channel")
 
 
+def restore_preview(settings, payload):
+    if not payload.is_normal_form():
+        raise ValueError("Invalid HDR preview data.")
+    key, before, after = payload.unpack()
+    signature = {KEY: "a(ssssuu)", PROFILES: PROFILE_TYPE}.get(key)
+    if not signature or any(payload.get_child_value(i).get_variant().get_type_string() != signature
+                            for i in (1, 2)):
+        raise ValueError("Unexpected HDR preview type.")
+    rows = before + after
+    if not rows or any(row[:4] != rows[0][:4] for row in rows):
+        raise ValueError("Expected one display in HDR preview.")
+    monitor = rows[0][:4]
+    current = settings.get_value(key).unpack()
+    if [row for row in current if row[:4] == monitor] != after:
+        return
+    restored = [row for row in current if row[:4] != monitor] + before
+    if not settings.set_value(key, GLib.Variant(signature, restored)):
+        raise ValueError("Could not restore the display.")
+    Gio.Settings.sync()
+
+
+def guard_preview():
+    # The parent terminates this child after Keep or a normal rollback.
+    # Parent loss closes stdin. A hung UI also gets a bounded preview.
+    with open(3, "rb") as file:
+        data = file.read(256 * 1024 + 1)
+    if not data or len(data) > 256 * 1024:
+        raise ValueError("Invalid HDR preview size.")
+    payload = GLib.Variant.new_from_bytes(GLib.VariantType.new("(svv)"), GLib.Bytes.new(data), False)
+    select.select([sys.stdin], [], [], 17)
+    # Allow a pending dconf change to reach the session service.
+    time.sleep(0.25)
+    restore_preview(get_settings(), payload)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("guard", help="watch a Settings preview using inherited descriptors")
     commands.add_parser("list", help="show connected displays and overrides")
     calibrate = commands.add_parser("set", help="save a measured calibration")
     calibrate.add_argument("connector")
     calibrate.add_argument("--peak", type=int, required=True, help="peak nits")
     calibrate.add_argument("--white", type=int, required=True,
                            help="SDR white in nits at 100%% desktop brightness")
+    export = commands.add_parser("export", help="write the validated profile as a binary GVariant")
+    export.add_argument("file", type=Path)
     inspect = commands.add_parser("inspect", help="validate an MHC2 ICC file offline")
     inspect.add_argument("file", type=Path)
     assign = commands.add_parser("profile", help="assign an HDR MHC2 display profile")
@@ -221,6 +264,14 @@ def main(argv=None):
     reset = commands.add_parser("reset", help="remove the manual brightness override")
     reset.add_argument("connector")
     args = parser.parse_args(argv)
+    if args.action == "guard":
+        return guard_preview()
+    if args.action == "export":
+        # Read-only interface for the Settings file chooser. Do not query
+        # the active session or change the profile before confirmation.
+        value = GLib.Variant("(s(ddd)adadai)", read_profile(args.file))
+        sys.stdout.buffer.write(value.get_data_as_bytes().get_data())
+        return
     if args.action == "inspect":
         print(describe_profile(read_profile(args.file)))
         return

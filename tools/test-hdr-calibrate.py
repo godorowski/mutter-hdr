@@ -56,6 +56,27 @@ def table(*values):
 
 
 class TestProfile(unittest.TestCase):
+    def test_preview_recovery(self):
+        variant = tool.GLib.Variant
+        settings = tool.get_settings()
+        for key, signature, fields in [
+                (tool.KEY, "a(ssssuu)", (800, 170)),
+                (tool.PROFILES, tool.PROFILE_TYPE, ("ICC", (0.01, 800., 400.), [], [], []))]:
+            target = ("DP-1", "ACM", "Panel", "abc", *fields)
+            other = ("DP-2", *target[1:])
+            previous = settings.get_value(key)
+            try:
+                for before, after in (([], [target]), ([target], [])):
+                    data = variant("(svv)", (key, variant(signature, before), variant(signature, after)))
+                    settings.set_value(key, variant(signature, [other] + after))
+                    tool.restore_preview(settings, data)
+                    self.assertEqual(settings.get_value(key).unpack(), [other] + before)
+                    # A second recovery must leave the later change alone.
+                    tool.restore_preview(settings, data)
+                    self.assertEqual(settings.get_value(key).unpack(), [other] + before)
+            finally:
+                settings.set_value(key, previous)
+
     def test_metadata(self):
         for adapt in (True, False):
             lum, xy, matrix, curves = tool.parse_profile(profile(header(), adapted=adapt))
