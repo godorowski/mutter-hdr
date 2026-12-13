@@ -55,7 +55,12 @@ typedef struct _ClutterColorStateParams
   ClutterLuminance luminance;
   ClutterColorMasteringMetadata mastering;
 
-  /* Display peak / reference white. Zero for unknown targets and sources. */
+  /* Linear BT.2020 gains applied only at the physical output. */
+  float output_scales[3];
+
+  gboolean sdr_capture;
+  gboolean has_output_gamut;
+  /* Destination peak / reference white, or zero when unknown. */
   float output_headroom;
 } ClutterColorStateParams;
 
@@ -144,6 +149,18 @@ clutter_color_state_params_equals (ClutterColorState *color_state,
   lum = clutter_color_state_params_get_luminance (color_state_params);
   target_lum =
     clutter_color_state_params_get_luminance (other_color_state_params);
+
+  for (int i = 0; i < 3; i++)
+    {
+      if (color_state_params->output_scales[i] != other_color_state_params->output_scales[i])
+        return FALSE;
+    }
+
+  if (color_state_params->sdr_capture != other_color_state_params->sdr_capture)
+    return FALSE;
+
+  if (color_state_params->has_output_gamut != other_color_state_params->has_output_gamut)
+    return FALSE;
 
   if (color_state_params->output_headroom != other_color_state_params->output_headroom ||
       !clutter_luminance_equal (lum, target_lum))
@@ -288,7 +305,10 @@ clutter_color_state_params_get_blending (ClutterColorState *color_state,
                                                              blending_eotf,
                                                              blending_luminance);
   /* The blend buffer is a destination for individual surfaces. Forward
-   * headroom only, so the final conversion has no source peak to map. */
+   * the headroom and capture policy, leaving the final conversion
+   * without a source peak or a second per-surface mapping pass. */
+  CLUTTER_COLOR_STATE_PARAMS (blending)->sdr_capture =
+    color_state_params->sdr_capture;
   CLUTTER_COLOR_STATE_PARAMS (blending)->output_headroom =
     color_state_params->output_headroom;
 
@@ -331,6 +351,8 @@ clutter_color_state_params_class_init (ClutterColorStateParamsClass *klass)
 static void
 clutter_color_state_params_init (ClutterColorStateParams *color_state_params)
 {
+  for (int i = 0; i < 3; i++)
+    color_state_params->output_scales[i] = 1.0f;
 }
 
 /**
@@ -519,6 +541,28 @@ clutter_color_state_params_new_with_mastering (ClutterContext                   
   return color_state;
 }
 
+/* BT.709 / gamma 2.2 capture uses SDR white as its peak. Keep this
+ * policy distinct from an ordinary SDR output with the same encoding. */
+ClutterColorState *
+clutter_color_state_params_new_for_sdr_capture (ClutterContext *context)
+{
+  ClutterColorState *state;
+
+  state = clutter_color_state_params_new (context,
+                                          CLUTTER_COLORSPACE_SRGB,
+                                          CLUTTER_TRANSFER_FUNCTION_GAMMA22);
+  CLUTTER_COLOR_STATE_PARAMS (state)->sdr_capture = TRUE;
+  CLUTTER_COLOR_STATE_PARAMS (state)->output_headroom = 1.0f;
+
+  return state;
+}
+
+gboolean
+clutter_color_state_params_is_sdr_capture (ClutterColorStateParams *params)
+{
+  return params->sdr_capture;
+}
+
 ClutterColorState *
 clutter_color_state_params_new_for_output (ClutterContext                      *context,
                                            ClutterColorimetry                   colorimetry,
@@ -530,6 +574,15 @@ clutter_color_state_params_new_for_output (ClutterContext                      *
 
   state = clutter_color_state_params_new_with_mastering (context, colorimetry,
                                                          eotf, luminance, target);
+  /* Only the final HDR scanout target can supply a panel gamut. Do not
+   * carry this marker into blending or infer it from client metadata. */
+  CLUTTER_COLOR_STATE_PARAMS (state)->has_output_gamut =
+    target && target->has_primaries &&
+    eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
+    eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
+    colorimetry.type == CLUTTER_COLORIMETRY_TYPE_COLORSPACE &&
+    colorimetry.colorspace == CLUTTER_COLORSPACE_BT2020;
+
   if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
       eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
       target && target->has_luminance && target->max_lum > 0.0f &&
@@ -538,6 +591,43 @@ clutter_color_state_params_new_for_output (ClutterContext                      *
       target->max_lum / luminance.ref;
 
   return state;
+}
+
+ClutterColorState *
+clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,
+                                               const float              scales[3])
+{
+  ClutterContext *context;
+  ClutterColorState *state;
+
+  g_return_val_if_fail (params->eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
+                        params->eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
+                        params->colorimetry.type == CLUTTER_COLORIMETRY_TYPE_COLORSPACE &&
+                        params->colorimetry.colorspace == CLUTTER_COLORSPACE_BT2020,
+                        NULL);
+
+  context = clutter_color_state_get_context (CLUTTER_COLOR_STATE (params));
+  state = clutter_color_state_params_new_for_output (context,
+                                                     params->colorimetry,
+                                                     params->eotf,
+                                                     params->luminance,
+                                                     &params->mastering);
+  for (int i = 0; i < 3; i++)
+    CLUTTER_COLOR_STATE_PARAMS (state)->output_scales[i] = scales[i];
+
+  return state;
+}
+
+const float *
+clutter_color_state_params_get_output_scales (ClutterColorStateParams *params)
+{
+  return params->output_scales;
+}
+
+const ClutterPrimaries *
+clutter_color_state_params_get_output_primaries (ClutterColorStateParams *params)
+{
+  return params->has_output_gamut ? &params->mastering.primaries : NULL;
 }
 
 float

@@ -328,6 +328,26 @@ static const char tone_map_source[] =
   "  return vec4 (color.rgb * (min (mapped, params.z) / peak), color.a);\n"
   "}\n";
 
+/* Keep in sync with clutter_color_op_gamut_map_do_transform(). */
+static const char gamut_map_source[] =
+  "vec4 gamut_map (vec4 color, mat4 to_panel, float peak)\n"
+  "{\n"
+  "  vec3 panel = (to_panel * vec4 (color.rgb, 0.0)).rgb;\n"
+  "  float limit = max (peak, max (color.r, max (color.g, color.b)));\n"
+  "  vec3 lows = min (color.rgb, panel);\n"
+  "  float low = min (lows.r, min (lows.g, lows.b));\n"
+  "  float high = max (panel.r, max (panel.g, panel.b));\n"
+  "  if (low >= 0.0 && high <= limit)\n"
+  "    return color;\n"
+  "  float y = clamp (dot (color.rgb, vec3 (0.2627, 0.6780, 0.0593)), 0.0, limit);\n"
+  "  float scale = 1.0;\n"
+  "  if (low < 0.0)\n"
+  "    scale = y / (y - low);\n"
+  "  if (high > limit)\n"
+  "    scale = min (scale, (limit - y) / (high - y));\n"
+  "  return vec4 (max (vec3 (0.0), vec3 (y) + scale * (color.rgb - vec3 (y))), color.a);\n"
+  "}\n";
+
 static const char multiply_source[] =
   "vec3 multiply (vec3 color, float value)\n"
   "{\n"
@@ -663,6 +683,39 @@ update_tone_map_state (ClutterColorOp *op,
 }
 
 static char *
+get_gamut_map_declarations (ClutterColorOp *op,
+                            size_t          op_id)
+{
+  return g_strdup_printf ("uniform mat4 gamut_matrix_%zu;\n"
+                          "uniform float gamut_peak_%zu;\n", op_id, op_id);
+}
+
+static char *
+get_gamut_map_invocation (ClutterColorOp *op,
+                          size_t          op_id)
+{
+  return g_strdup_printf ("gamut_map (color, gamut_matrix_%zu, gamut_peak_%zu)",
+                          op_id, op_id);
+}
+
+static void
+update_gamut_map_state (ClutterColorOp *op,
+                        size_t          op_id,
+                        CoglPipeline   *pipeline)
+{
+  g_autofree char *matrix_name = g_strdup_printf ("gamut_matrix_%zu", op_id);
+  g_autofree char *peak_name = g_strdup_printf ("gamut_peak_%zu", op_id);
+  float matrix[16], peak;
+  int location;
+
+  clutter_color_op_gamut_map_get_params (op, matrix, &peak);
+  location = cogl_pipeline_get_uniform_location (pipeline, matrix_name);
+  cogl_pipeline_set_uniform_matrix (pipeline, location, 4, 1, FALSE, matrix);
+  location = cogl_pipeline_get_uniform_location (pipeline, peak_name);
+  cogl_pipeline_set_uniform_1f (pipeline, location, peak);
+}
+
+static char *
 get_multiply_declarations (ClutterColorOp *op,
                            size_t          op_id)
 {
@@ -783,6 +836,13 @@ static const ShaderOpInfo shader_op_infos[] = {
     .get_declarations = get_tone_map_declarations,
     .get_invocation = get_tone_map_invocation,
     .update_state = update_tone_map_state,
+  },
+  {
+    .get_type = clutter_color_op_gamut_map_get_type,
+    .shader_source = gamut_map_source,
+    .get_declarations = get_gamut_map_declarations,
+    .get_invocation = get_gamut_map_invocation,
+    .update_state = update_gamut_map_state,
   },
   {
     .get_type = clutter_color_op_multiply_get_type,

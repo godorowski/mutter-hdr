@@ -203,6 +203,17 @@ ClutterColorOp * clutter_color_op_tone_map_new (float source_peak,
 void clutter_color_op_tone_map_get_params (ClutterColorOp *op,
                                            float           params[3]);
 
+#define CLUTTER_TYPE_COLOR_OP_GAMUT_MAP (clutter_color_op_gamut_map_get_type ())
+G_DECLARE_FINAL_TYPE (ClutterColorOpGamutMap, clutter_color_op_gamut_map,
+                      CLUTTER, COLOR_OP_GAMUT_MAP, ClutterColorOp)
+
+ClutterColorOp * clutter_color_op_gamut_map_new (const graphene_matrix_t *to_panel,
+                                                 float                    peak);
+
+void clutter_color_op_gamut_map_get_params (ClutterColorOp *op,
+                                            float           matrix[16],
+                                            float          *peak);
+
 #define CLUTTER_TYPE_COLOR_OP_MULTIPLY (clutter_color_op_multiply_get_type ())
 CLUTTER_EXPORT
 G_DECLARE_FINAL_TYPE (ClutterColorOpMultiply,

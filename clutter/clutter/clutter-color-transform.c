@@ -217,18 +217,15 @@ get_params_to_linear_bt2020 (ClutterColorStateParams *params,
 }
 
 static void
-get_params_from_linear_bt2020 (ClutterColorStateParams *params,
-                               graphene_matrix_t       *out_matrix)
+get_matrix_from_linear_bt2020 (const ClutterColorimetry *colorimetry,
+                               graphene_matrix_t        *out_matrix)
 {
-  const ClutterColorimetry *colorimetry;
   ClutterColorimetry bt2020_colorimetry = {
     .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
     .colorspace = CLUTTER_COLORSPACE_BT2020,
   };
   graphene_matrix_t to_XYZ_bt2020, from_D65, from_XYZ;
   graphene_matrix_t temp;
-
-  colorimetry = clutter_color_state_params_get_colorimetry (params);
 
   clutter_colorimetry_to_XYZ (&bt2020_colorimetry, &to_XYZ_bt2020);
   get_from_D65 (colorimetry, &from_D65);
@@ -334,7 +331,8 @@ add_params_from_linear_bt2020_ops (ClutterColorPipeline    *pipeline,
   eotf = clutter_color_state_params_get_eotf (params);
 
   /* 1. Transform from linear BT.2020 D65 to target colorspace (via XYZ) */
-  get_params_from_linear_bt2020 (params, &from_linear_bt2020_stack);
+  get_matrix_from_linear_bt2020 (clutter_color_state_params_get_colorimetry (params),
+                                 &from_linear_bt2020_stack);
   from_linear_bt2020 = graphene_matrix_alloc ();
   graphene_matrix_init_from_matrix (from_linear_bt2020,
                                     &from_linear_bt2020_stack);
@@ -1024,8 +1022,13 @@ add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
        eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_LINEAR))
     return;
 
-  /* Never infer a content peak from the 10,000 nit PQ encoding ceiling.
-   * In particular, leave application-calibrated Windows surfaces alone. */
+  /* For a physical output, never infer a peak from the PQ ceiling.
+   * For an SDR recording, even untagged HDR needs a bounded shoulder.
+   * Leave ordinary linear SDR and the final blend-to-stream pass alone. */
+  lum = clutter_color_state_get_luminance (source);
+  if (clutter_color_state_params_is_sdr_capture (params))
+    return;
+
   metadata = clutter_color_state_params_get_mastering_metadata (params);
   if (metadata->has_max_cll && metadata->max_cll > 0.0f &&
       metadata->max_cll <= 10000.0f)
@@ -1033,12 +1036,16 @@ add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
   else if (metadata->has_luminance && metadata->max_lum > 0.0f &&
            metadata->max_lum <= 10000.0f)
     source_peak = metadata->max_lum;
+  else if (clutter_color_state_params_is_sdr_capture (
+             CLUTTER_COLOR_STATE_PARAMS (target)) &&
+           (eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_PQ ||
+            lum->ref > lum->max || lum->mastering_max > lum->max))
+    source_peak = 10000.0f;
   else
     return;
 
   /* Express the target in source nits before the independent reference
    * white scaling step. The ratio survives both blending encodings. */
-  lum = clutter_color_state_get_luminance (source);
   target_peak = headroom * lum->ref;
   if (target_peak <= 0.0f || source_peak <= target_peak)
     return;
@@ -1047,6 +1054,111 @@ add_hdr_tone_mapping_op (ClutterColorPipeline *pipeline,
     pipeline, clutter_color_op_tone_map_new (source_peak / lum->max,
                                             target_peak / lum->max,
                                             lum->ref / lum->max));
+}
+
+static void
+add_output_white_point_op (ClutterColorPipeline *pipeline,
+                           ClutterColorState    *target)
+{
+  const float *scales;
+  graphene_matrix_t *matrix;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  scales = clutter_color_state_params_get_output_scales (CLUTTER_COLOR_STATE_PARAMS (target));
+  if (scales[0] == 1.0f && scales[1] == 1.0f && scales[2] == 1.0f)
+    return;
+
+  matrix = graphene_matrix_alloc ();
+  graphene_matrix_init_scale (matrix, scales[0], scales[1], scales[2]);
+  clutter_color_pipeline_take_op (pipeline, clutter_color_op_matrix_4x4_new (matrix));
+}
+
+static gboolean
+valid_panel_xy (float x,
+                float y)
+{
+  /* Allow one EDID quantization step at the spectral boundary. */
+  return x > 0.0f && y > 0.0f && x + y <= 1.001f;
+}
+
+static gboolean
+valid_panel_primaries (const ClutterPrimaries *p)
+{
+  float rx, ry, gx, gy, wx, wy;
+  float area, r, g;
+
+  if (!valid_panel_xy (p->r_x, p->r_y) ||
+      !valid_panel_xy (p->g_x, p->g_y) ||
+      !valid_panel_xy (p->b_x, p->b_y) ||
+      !valid_panel_xy (p->w_x, p->w_y))
+    return FALSE;
+
+  /* Reject collapsed triangles and white points outside or too near
+   * an edge before inverting any EDID-derived matrices. */
+  rx = p->r_x - p->b_x;
+  ry = p->r_y - p->b_y;
+  gx = p->g_x - p->b_x;
+  gy = p->g_y - p->b_y;
+  wx = p->w_x - p->b_x;
+  wy = p->w_y - p->b_y;
+  area = rx * gy - ry * gx;
+  if (area < 0.01f)
+    return FALSE;
+
+  r = (wx * gy - wy * gx) / area;
+  g = (rx * wy - ry * wx) / area;
+  return r > 0.01f && g > 0.01f && r + g < 0.99f;
+}
+
+static void
+add_hdr_gamut_mapping_op (ClutterColorPipeline *pipeline,
+                          ClutterColorState    *source,
+                          ClutterColorState    *target)
+{
+  ClutterColorStateParams *params;
+  const ClutterPrimaries *primaries;
+  const ClutterColorMasteringMetadata *metadata;
+  ClutterPrimaries panel_primaries;
+  ClutterColorimetry panel;
+  graphene_matrix_t to_panel;
+  float peak = 1.0f;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  params = CLUTTER_COLOR_STATE_PARAMS (target);
+  if (clutter_color_state_params_is_sdr_capture (params))
+    {
+      /* Forced-linear capture already fitted the surfaces as they were
+       * painted into the BT.709 blending buffer. */
+      if (CLUTTER_IS_COLOR_STATE_PARAMS (source) &&
+          clutter_color_state_params_is_sdr_capture (CLUTTER_COLOR_STATE_PARAMS (source)))
+        return;
+
+      /* The capture gamut is fixed, independent of the physical display. */
+      primaries = clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_SRGB);
+    }
+  else
+    {
+      primaries = clutter_color_state_params_get_output_primaries (params);
+      if (!primaries || !valid_panel_primaries (primaries))
+        return;
+    }
+
+  panel_primaries = *primaries;
+  panel.type = CLUTTER_COLORIMETRY_TYPE_PRIMARIES;
+  panel.primaries = &panel_primaries;
+  get_matrix_from_linear_bt2020 (&panel, &to_panel);
+
+  metadata = clutter_color_state_params_get_mastering_metadata (params);
+  if (metadata->has_luminance && metadata->max_lum > 0.0f &&
+      metadata->max_lum <= 10000.0f)
+    peak = metadata->max_lum / clutter_color_state_get_luminance (target)->max;
+
+  clutter_color_pipeline_take_op (pipeline,
+                                  clutter_color_op_gamut_map_new (&to_panel, peak));
 }
 
 static void
@@ -1092,6 +1204,8 @@ build_transform_pipeline (ClutterColorPipeline            *pipeline,
       add_to_linear_bt2020_ops (pipeline, source_color_state);
       add_hdr_tone_mapping_op (pipeline, source_color_state, target_color_state);
       add_luminance_mapping_op (pipeline, source_color_state, target_color_state);
+      add_output_white_point_op (pipeline, target_color_state);
+      add_hdr_gamut_mapping_op (pipeline, source_color_state, target_color_state);
       add_from_linear_bt2020_ops (pipeline, target_color_state);
     }
 

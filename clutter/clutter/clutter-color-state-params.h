@@ -64,11 +64,25 @@ ClutterColorState * clutter_color_state_params_new_with_mastering (ClutterContex
                                                                    const ClutterColorMasteringMetadata *mastering);
 
 CLUTTER_EXPORT
+ClutterColorState * clutter_color_state_params_new_for_sdr_capture (ClutterContext *context);
+
+gboolean clutter_color_state_params_is_sdr_capture (ClutterColorStateParams *params);
+
+CLUTTER_EXPORT
 ClutterColorState * clutter_color_state_params_new_for_output (ClutterContext                      *context,
                                                                ClutterColorimetry                   colorimetry,
                                                                ClutterEOTF                          eotf,
                                                                ClutterLuminance                     luminance,
                                                                const ClutterColorMasteringMetadata *target);
+
+CLUTTER_EXPORT
+ClutterColorState * clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,
+                                                                   const float              scales[3]);
+
+CLUTTER_EXPORT_TEST
+const float * clutter_color_state_params_get_output_scales (ClutterColorStateParams *params);
+
+const ClutterPrimaries * clutter_color_state_params_get_output_primaries (ClutterColorStateParams *params);
 
 float clutter_color_state_params_get_output_headroom (ClutterColorStateParams *params);
 

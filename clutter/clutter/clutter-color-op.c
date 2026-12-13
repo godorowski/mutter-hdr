@@ -1089,6 +1089,98 @@ clutter_color_op_tone_map_get_params (ClutterColorOp *op,
   params[2] = map->limit;
 }
 
+/* The signal stays in linear BT.2020. Test the panel coordinates and
+ * the signal coordinates, then move toward an equal-luminance neutral
+ * just far enough to satisfy both sets of channel bounds. A unit neutral
+ * maps to a unit neutral under the white-adapted panel matrix. */
+struct _ClutterColorOpGamutMap
+{
+  ClutterColorOp parent;
+
+  graphene_matrix_t to_panel;
+  float peak;
+};
+
+G_DEFINE_TYPE (ClutterColorOpGamutMap, clutter_color_op_gamut_map,
+               CLUTTER_TYPE_COLOR_OP)
+
+static void
+clutter_color_op_gamut_map_do_transform (ClutterColorOp *op,
+                                         float          *data,
+                                         size_t          n_samples)
+{
+  ClutterColorOpGamutMap *map = CLUTTER_COLOR_OP_GAMUT_MAP (op);
+
+  for (size_t i = 0; i < n_samples; i++, data += 4)
+    {
+      graphene_vec3_t rgb, panel;
+      float low, high, limit, y, scale = 1.0f;
+
+      graphene_vec3_init (&rgb, data[0], data[1], data[2]);
+      graphene_matrix_transform_vec3 (&map->to_panel, &rgb, &panel);
+
+      /* Unmapped HDR may already exceed the advertised peak. Don't
+       * impose a second brightness curve on such signals. */
+      limit = MAX (map->peak, MAX (data[0], MAX (data[1], data[2])));
+      low = MIN (data[0], MIN (data[1], data[2]));
+      low = MIN (low, graphene_vec3_get_x (&panel));
+      low = MIN (low, graphene_vec3_get_y (&panel));
+      low = MIN (low, graphene_vec3_get_z (&panel));
+      high = MAX (graphene_vec3_get_x (&panel),
+                  MAX (graphene_vec3_get_y (&panel),
+                       graphene_vec3_get_z (&panel)));
+
+      if (low >= 0.0f && high <= limit)
+        continue;
+
+      y = 0.2627f * data[0] + 0.6780f * data[1] + 0.0593f * data[2];
+      y = CLAMP (y, 0.0f, limit);
+      if (low < 0.0f)
+        scale = y / (y - low);
+      if (high > limit)
+        scale = MIN (scale, (limit - y) / (high - y));
+
+      for (int c = 0; c < 3; c++)
+        data[c] = MAX (0.0f, y + scale * (data[c] - y));
+    }
+}
+
+static void
+clutter_color_op_gamut_map_class_init (ClutterColorOpGamutMapClass *klass)
+{
+  CLUTTER_COLOR_OP_CLASS (klass)->do_transform =
+    clutter_color_op_gamut_map_do_transform;
+}
+
+static void
+clutter_color_op_gamut_map_init (ClutterColorOpGamutMap *map)
+{
+}
+
+ClutterColorOp *
+clutter_color_op_gamut_map_new (const graphene_matrix_t *to_panel,
+                                float                    peak)
+{
+  ClutterColorOpGamutMap *map;
+
+  map = g_object_new (CLUTTER_TYPE_COLOR_OP_GAMUT_MAP, NULL);
+  graphene_matrix_init_from_matrix (&map->to_panel, to_panel);
+  map->peak = peak;
+
+  return CLUTTER_COLOR_OP (map);
+}
+
+void
+clutter_color_op_gamut_map_get_params (ClutterColorOp *op,
+                                       float           matrix[16],
+                                       float          *peak)
+{
+  ClutterColorOpGamutMap *map = CLUTTER_COLOR_OP_GAMUT_MAP (op);
+
+  graphene_matrix_to_float (&map->to_panel, matrix);
+  *peak = map->peak;
+}
+
 typedef struct _ClutterColorOpMultiplyPrivate
 {
   float value;
