@@ -232,6 +232,10 @@ wayland_tf_to_clutter (struct wl_resource                         *resource,
       eotf->type = CLUTTER_EOTF_TYPE_NAMED;
       eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_PQ;
       return TRUE;
+    case WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG:
+      eotf->type = CLUTTER_EOTF_TYPE_NAMED;
+      eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_HLG;
+      return TRUE;
     case WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886:
       eotf->type = CLUTTER_EOTF_TYPE_NAMED;
       eotf->tf_name = CLUTTER_TRANSFER_FUNCTION_BT1886;
@@ -269,6 +273,8 @@ clutter_tf_to_wayland (struct wl_resource      *resource,
         return WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_SRGB;
     case CLUTTER_TRANSFER_FUNCTION_PQ:
       return WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ;
+    case CLUTTER_TRANSFER_FUNCTION_HLG:
+      return WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG;
     case CLUTTER_TRANSFER_FUNCTION_BT1886:
       return WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886;
     case CLUTTER_TRANSFER_FUNCTION_LINEAR:
@@ -2015,6 +2021,8 @@ color_manager_send_supported_events (struct wl_resource *resource)
                                                WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_GAMMA28);
   wp_color_manager_v1_send_supported_tf_named (resource,
                                                WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_ST2084_PQ);
+  wp_color_manager_v1_send_supported_tf_named (resource,
+                                               WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_HLG);
   wp_color_manager_v1_send_supported_tf_named (resource,
                                                WP_COLOR_MANAGER_V1_TRANSFER_FUNCTION_BT1886);
   wp_color_manager_v1_send_supported_tf_named (resource,
