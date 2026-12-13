@@ -49,7 +49,7 @@ Peak and white are in cd/m² (nits). White sets the brightness of ordinary SDR w
 
 ## HDR display profiles
 
-The calibration tool imports a subset of [MHC2 ICC display profiles](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc). Use a profile measured for the selected monitor in its current HDR picture mode. The tool checks the file format and values. It cannot verify the physical display or picture mode. Assignment is immediate and has no timed rollback. The graphical wizard manages manual brightness overrides only.
+The calibration tool imports a subset of [MHC2 ICC display profiles](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc). Use a profile measured for the selected monitor in its current HDR picture mode. The tool checks the file format and values. It cannot verify the physical display or picture mode. CLI assignment is immediate. The Settings profile chooser uses the installed `mutter-hdr-calibrate export FILE` helper to validate an ICC file without changing preferences. Manual calibration overrides profile luminance. In Settings, confirm changes within 15 seconds or they revert. The wizard asks Mutter to suspend display corrections during the measurement steps.
 
 Inspect works offline. The other commands require the matching compositor and schema. Replace the connector and example filename with your own.
 
@@ -79,9 +79,11 @@ LIBGL_ALWAYS_SOFTWARE=1 meson test -C build --print-errorlogs \
 
 The focused tests exercise the compositor in isolation. They check a 4,000-nit ramp mapped to a 600-nit target, CPU and GLSL agreement, alpha, multiple output peaks, both blending modes, and live calibration changes with an in-memory settings backend. They do not measure display light output, USB/HDMI/DP behavior, direct scanout or game compatibility. No system installation is needed for them.
 
-## Remaining work
+## Rendering options and validation
 
-Check hardware scanout transitions, PQ luminance, panel gamut and Night Light on measured displays. Validate real HDR games, media playback, capture, mixed outputs and suspend before considering InfinityOS packaging. The graphical wizard can discard edits before Save. Timed rollback after Save is still pending. Check MHC2 corrections against a colorimeter and a real profile before relying on them. Graphical HDR profile selection and extended range on SDR panels are still pending.
+The companion Settings panel stores per-output choices in `hdr-rendering`. Use Game HDR Calibration preserves absolute levels from explicitly tagged Windows HDR surfaces. SDR Color Intensity adjusts SDR color around constant luminance from 0 to 150 percent. Defaults are off and 100 percent. Neither setting changes the physical panel capabilities.
+
+Validate scanout transitions, PQ luminance, panel gamut, MHC2 corrections, Night Light, games, media playback, capture, mixed outputs and suspend on measured displays before stable promotion. An independent helper restores unconfirmed previews if Settings exits unexpectedly. A whole-session failure or power loss can still interrupt recovery. Extended range on SDR panels is outside this beta.
 
 ## Attribution
 
