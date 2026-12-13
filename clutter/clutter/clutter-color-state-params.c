@@ -61,6 +61,9 @@ typedef struct _ClutterColorStateParams
   float *output_xyz;
   GBytes *output_curves;
 
+  gboolean windows_source;
+  float windows_reference;
+  float sdr_saturation;
   gboolean sdr_capture;
   gboolean has_output_gamut;
   /* Destination peak / reference white, or zero when unknown. */
@@ -171,6 +174,11 @@ clutter_color_state_params_equals (ClutterColorState *color_state,
       (color_state_params->output_curves &&
        !g_bytes_equal (color_state_params->output_curves,
                        other_color_state_params->output_curves)))
+    return FALSE;
+
+  if (color_state_params->windows_source != other_color_state_params->windows_source ||
+      color_state_params->windows_reference != other_color_state_params->windows_reference ||
+      color_state_params->sdr_saturation != other_color_state_params->sdr_saturation)
     return FALSE;
 
   if (color_state_params->sdr_capture != other_color_state_params->sdr_capture)
@@ -326,6 +334,10 @@ clutter_color_state_params_get_blending (ClutterColorState *color_state,
   /* The blend buffer is a destination for individual surfaces. Forward
    * the headroom and capture policy, leaving the final conversion
    * without a source peak or a second per-surface mapping pass. */
+  CLUTTER_COLOR_STATE_PARAMS (blending)->windows_reference =
+    color_state_params->windows_reference;
+  CLUTTER_COLOR_STATE_PARAMS (blending)->sdr_saturation =
+    color_state_params->sdr_saturation;
   CLUTTER_COLOR_STATE_PARAMS (blending)->sdr_capture =
     color_state_params->sdr_capture;
   CLUTTER_COLOR_STATE_PARAMS (blending)->output_headroom =
@@ -370,6 +382,7 @@ clutter_color_state_params_class_init (ClutterColorStateParamsClass *klass)
 static void
 clutter_color_state_params_init (ClutterColorStateParams *color_state_params)
 {
+  color_state_params->sdr_saturation = 1.0f;
   for (int i = 0; i < 3; i++)
     color_state_params->output_scales[i] = 1.0f;
 }
@@ -560,6 +573,61 @@ clutter_color_state_params_new_with_mastering (ClutterContext                   
   return color_state;
 }
 
+/* Predefined Windows descriptions carry no measured mastering peak.
+ * Preserve their origin even if a parametric description has identical
+ * values. Only explicit Windows surfaces can own HDR calibration. */
+ClutterColorState *
+clutter_color_state_params_new_for_windows (ClutterContext *context,
+                                            gboolean        is_scrgb)
+{
+  ClutterColorState *state;
+  ClutterColorimetry colorimetry = {
+    .type = CLUTTER_COLORIMETRY_TYPE_COLORSPACE,
+    .colorspace = is_scrgb ? CLUTTER_COLORSPACE_SRGB : CLUTTER_COLORSPACE_BT2020,
+  };
+  ClutterEOTF eotf = {
+    .type = CLUTTER_EOTF_TYPE_NAMED,
+    .tf_name = is_scrgb ? CLUTTER_TRANSFER_FUNCTION_LINEAR :
+                          CLUTTER_TRANSFER_FUNCTION_PQ,
+  };
+  /* Windows scRGB 1.0 is 80 nits. Its reference white is unknown,
+   * so use the protocol's 203 nit assumption for both encodings.
+   * Neither encoding specifies a mastering peak. */
+  ClutterLuminance luminance = {
+    .type = CLUTTER_LUMINANCE_TYPE_EXPLICIT,
+    .min = 0.0f,
+    .max = is_scrgb ? 80.0f : 10000.0f,
+    .ref = 203.0f,
+  };
+  ClutterColorMasteringMetadata mastering = {
+    .has_primaries = TRUE,
+    .primaries = *clutter_colorspace_to_primaries (CLUTTER_COLORSPACE_BT2020),
+  };
+
+  state = clutter_color_state_params_new_with_mastering (context, colorimetry,
+                                                         eotf, luminance, &mastering);
+  CLUTTER_COLOR_STATE_PARAMS (state)->windows_source = TRUE;
+  return state;
+}
+
+gboolean
+clutter_color_state_params_is_windows (ClutterColorStateParams *params)
+{
+  return params->windows_source;
+}
+
+float
+clutter_color_state_params_get_windows_reference (ClutterColorStateParams *params)
+{
+  return params->windows_reference;
+}
+
+float
+clutter_color_state_params_get_sdr_saturation (ClutterColorStateParams *params)
+{
+  return params->sdr_saturation;
+}
+
 /* BT.709 / gamma 2.2 capture uses SDR white as its peak. Keep this
  * policy distinct from an ordinary SDR output with the same encoding. */
 ClutterColorState *
@@ -587,12 +655,24 @@ clutter_color_state_params_new_for_output (ClutterContext                      *
                                            ClutterColorimetry                   colorimetry,
                                            ClutterEOTF                          eotf,
                                            ClutterLuminance                     luminance,
-                                           const ClutterColorMasteringMetadata *target)
+                                           const ClutterColorMasteringMetadata *target,
+                                           gboolean                            preserve_windows,
+                                           float                               sdr_saturation)
 {
   ClutterColorState *state;
 
   state = clutter_color_state_params_new_with_mastering (context, colorimetry,
                                                          eotf, luminance, target);
+  if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
+      eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
+    {
+      ClutterColorStateParams *params = CLUTTER_COLOR_STATE_PARAMS (state);
+
+      if (preserve_windows)
+        params->windows_reference = clutter_color_state_params_get_luminance (params)->ref;
+      params->sdr_saturation = sdr_saturation;
+    }
+
   /* Only the final HDR scanout target can supply a panel gamut. Do not
    * carry this marker into blending or infer it from client metadata. */
   CLUTTER_COLOR_STATE_PARAMS (state)->has_output_gamut =
@@ -649,7 +729,9 @@ clutter_color_state_params_with_output_calibration (ClutterColorStateParams *par
                                                      params->colorimetry,
                                                      params->eotf,
                                                      params->luminance,
-                                                     &params->mastering);
+                                                     &params->mastering,
+                                                     params->windows_reference > 0,
+                                                     params->sdr_saturation);
   for (int i = 0; i < 3; i++)
     CLUTTER_COLOR_STATE_PARAMS (state)->output_scales[i] = scales[i];
 

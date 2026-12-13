@@ -64,6 +64,16 @@ ClutterColorState * clutter_color_state_params_new_with_mastering (ClutterContex
                                                                    const ClutterColorMasteringMetadata *mastering);
 
 CLUTTER_EXPORT
+ClutterColorState * clutter_color_state_params_new_for_windows (ClutterContext *context,
+                                                                gboolean        is_scrgb);
+
+gboolean clutter_color_state_params_is_windows (ClutterColorStateParams *params);
+
+float clutter_color_state_params_get_windows_reference (ClutterColorStateParams *params);
+
+float clutter_color_state_params_get_sdr_saturation (ClutterColorStateParams *params);
+
+CLUTTER_EXPORT
 ClutterColorState * clutter_color_state_params_new_for_sdr_capture (ClutterContext *context);
 
 gboolean clutter_color_state_params_is_sdr_capture (ClutterColorStateParams *params);
@@ -73,7 +83,9 @@ ClutterColorState * clutter_color_state_params_new_for_output (ClutterContext   
                                                                ClutterColorimetry                   colorimetry,
                                                                ClutterEOTF                          eotf,
                                                                ClutterLuminance                     luminance,
-                                                               const ClutterColorMasteringMetadata *target);
+                                                               const ClutterColorMasteringMetadata *target,
+                                                               gboolean                            preserve_windows,
+                                                               float                               sdr_saturation);
 
 CLUTTER_EXPORT
 ClutterColorState * clutter_color_state_params_with_output_scales (ClutterColorStateParams *params,

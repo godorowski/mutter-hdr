@@ -1225,6 +1225,51 @@ add_output_curves_op (ClutterColorPipeline *pipeline,
                                              channels[2], NULL));
 }
 
+/* Work in linear BT.2020. Change the distance from an equal-luminance
+ * neutral, leaving alpha, HDR sources and the final blend pass alone. */
+static void
+add_sdr_saturation_op (ClutterColorPipeline *pipeline,
+                       ClutterColorState    *source,
+                       ClutterColorState    *target)
+{
+  ClutterColorStateParams *params;
+  const ClutterEOTF *eotf;
+  const ClutterLuminance *lum;
+  graphene_matrix_t *matrix;
+  float s, r, g, b;
+
+  if (!CLUTTER_IS_COLOR_STATE_PARAMS (source) ||
+      !CLUTTER_IS_COLOR_STATE_PARAMS (target))
+    return;
+
+  s = clutter_color_state_params_get_sdr_saturation (CLUTTER_COLOR_STATE_PARAMS (target));
+  if (s == 1.0f)
+    return;
+
+  params = CLUTTER_COLOR_STATE_PARAMS (source);
+  eotf = clutter_color_state_params_get_eotf (params);
+  lum = clutter_color_state_get_luminance (source);
+  if (clutter_color_state_params_get_sdr_saturation (params) != 1.0f ||
+      lum->mastering_max > lum->max || lum->ref > lum->max ||
+      (eotf->type == CLUTTER_EOTF_TYPE_NAMED &&
+       eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_GAMMA22 &&
+       eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_SRGB_PIECEWISE &&
+       eotf->tf_name != CLUTTER_TRANSFER_FUNCTION_BT1886))
+    return;
+
+  r = (1 - s) * 0.2627f;
+  g = (1 - s) * 0.6780f;
+  b = (1 - s) * 0.0593f;
+  matrix = graphene_matrix_alloc ();
+  graphene_matrix_init_from_float (matrix, (float [16]) {
+    r + s, r,     r,     0,
+    g,     g + s, g,     0,
+    b,     b,     b + s, 0,
+    0,     0,     0,     1,
+  });
+  clutter_color_pipeline_take_op (pipeline, clutter_color_op_matrix_4x4_new (matrix));
+}
+
 static void
 add_luminance_mapping_op (ClutterColorPipeline *pipeline,
                           ClutterColorState    *source_color_state,
@@ -1232,15 +1277,30 @@ add_luminance_mapping_op (ClutterColorPipeline *pipeline,
 {
   const ClutterLuminance *source_lum;
   const ClutterLuminance *target_lum;
-  float lum_factor;
+  float lum_factor, source_ref;
 
   source_lum = clutter_color_state_get_luminance (source_color_state);
   target_lum = clutter_color_state_get_luminance (target_color_state);
 
-  if (source_lum->max == target_lum->max && source_lum->ref == target_lum->ref)
+  /* Use the physical output reference even when painting to a blend
+   * buffer with a different white. The final conversion then cancels
+   * that ratio exactly, preserving absolute Windows luminance. */
+  source_ref = source_lum->ref;
+
+  if (CLUTTER_IS_COLOR_STATE_PARAMS (source_color_state) &&
+      CLUTTER_IS_COLOR_STATE_PARAMS (target_color_state) &&
+      clutter_color_state_params_is_windows (CLUTTER_COLOR_STATE_PARAMS (source_color_state)))
+    {
+      float ref = clutter_color_state_params_get_windows_reference (
+        CLUTTER_COLOR_STATE_PARAMS (target_color_state));
+
+      if (ref > 0.0f)
+        source_ref = ref;
+    }
+  if (source_lum->max == target_lum->max && source_ref == target_lum->ref)
     return;
 
-  lum_factor = (target_lum->ref / source_lum->ref) *
+  lum_factor = (target_lum->ref / source_ref) *
                (source_lum->max / target_lum->max);
   clutter_color_pipeline_take_op (pipeline,
                                   clutter_color_op_multiply_new (lum_factor));
@@ -1266,6 +1326,7 @@ build_transform_pipeline (ClutterColorPipeline            *pipeline,
     {
       /* source → linear BT.2020 D65 → target */
       add_to_linear_bt2020_ops (pipeline, source_color_state);
+      add_sdr_saturation_op (pipeline, source_color_state, target_color_state);
       add_hdr_tone_mapping_op (pipeline, source_color_state, target_color_state);
       add_luminance_mapping_op (pipeline, source_color_state, target_color_state);
       add_output_white_point_op (pipeline, target_color_state);
