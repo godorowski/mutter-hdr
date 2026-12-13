@@ -81,13 +81,14 @@ struct _MetaColorDevice
   GCancellable *cancellable;
 
   ClutterColorState *color_state;
-  ClutterColorState *night_light_state;
+  ClutterColorState *calibrated_state;
 
   PendingState pending_state;
   gboolean is_ready;
   gboolean has_white_point;
 
   GSettings *hdr_settings;
+  gboolean has_hdr_profiles;
   float reference_luminance_factor;
 
   gboolean is_calibrating;
@@ -329,7 +330,7 @@ meta_color_device_dispose (GObject *object)
   g_clear_object (&color_device->cd_device);
   g_clear_object (&color_device->hdr_settings);
   g_clear_object (&color_device->monitor);
-  g_clear_object (&color_device->night_light_state);
+  g_clear_object (&color_device->calibrated_state);
   g_clear_object (&color_device->color_state);
 
   G_OBJECT_CLASS (meta_color_device_parent_class)->dispose (object);
@@ -799,6 +800,132 @@ get_color_metadata_from_monitor (MetaMonitor                   *monitor,
   g_assert_not_reached ();
 }
 
+/* Importers store only the measured data, never a path that would need
+ * opening on the compositor thread. Validate the entire entry before
+ * replacing any EDID metadata or installing either correction. */
+static gboolean
+valid_hdr_matrix (const double *m)
+{
+  double determinant;
+
+  for (int i = 0; i < 9; i++)
+    {
+      if (!isfinite (m[i]) || fabs (m[i]) > 4)
+        return FALSE;
+    }
+
+  determinant = m[0] * (m[4] * m[8] - m[5] * m[7]) -
+                m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                m[2] * (m[3] * m[7] - m[4] * m[6]);
+  return determinant > 0.0001;
+}
+
+static gboolean
+valid_hdr_curves (const gint32 *values,
+                  gsize         count)
+{
+  gsize size = count / 3;
+
+  if (count % 3 != 0 || size < 2 || size > 4096)
+    return FALSE;
+
+  for (gsize c = 0; c < 3; c++)
+    {
+      const gint32 *channel = values + c * size;
+
+      if (channel[0] < 0 || channel[size - 1] > 65536 ||
+          channel[0] >= channel[size - 1])
+        return FALSE;
+      for (gsize i = 1; i < size; i++)
+        {
+          if (channel[i] < channel[i - 1])
+            return FALSE;
+        }
+    }
+
+  return TRUE;
+}
+
+static void
+apply_hdr_profile (MetaColorDevice               *device,
+                   ClutterColorMasteringMetadata *target,
+                   float                        **out_xyz,
+                   GBytes                       **out_curves)
+{
+  const MetaMonitorSpec *spec = meta_monitor_get_spec (device->monitor);
+  g_autoptr (GVariant) entries = NULL;
+  GVariantIter iter;
+  GVariant *row;
+
+  if (!device->has_hdr_profiles || device->is_calibrating)
+    return;
+
+  entries = g_settings_get_value (device->hdr_settings, "hdr-profiles");
+  g_variant_iter_init (&iter, entries);
+  while ((row = g_variant_iter_next_value (&iter)))
+    {
+      g_autoptr (GVariant) entry = row;
+      g_autoptr (GVariant) gamut = NULL;
+      g_autoptr (GVariant) matrix = NULL;
+      g_autoptr (GVariant) lut = NULL;
+      MetaMonitorSpec id;
+      const char *name;
+      double black, peak, sustained;
+      const double *xy, *m;
+      const gint32 *values;
+      gsize n_xy, n_matrix, n_values;
+      ClutterPrimaries primaries;
+
+      g_variant_get (entry, "(&s&s&s&s&s(ddd)@ad@ad@ai)",
+                     &id.connector, &id.vendor, &id.product, &id.serial,
+                     &name, &black, &peak, &sustained, &gamut, &matrix, &lut);
+      if (!meta_monitor_spec_equals (spec, &id) || !*name ||
+          !(black >= 0 && black < sustained && sustained <= peak &&
+            peak >= 1 && peak <= 10000))
+        continue;
+
+      xy = g_variant_get_fixed_array (gamut, &n_xy, sizeof (double));
+      m = g_variant_get_fixed_array (matrix, &n_matrix, sizeof (double));
+      values = g_variant_get_fixed_array (lut, &n_values, sizeof (gint32));
+      if (n_xy != 8 ||
+          (n_matrix && (n_matrix != 9 || !valid_hdr_matrix (m))) ||
+          (n_values && !valid_hdr_curves (values, n_values)))
+        continue;
+
+      primaries = (ClutterPrimaries) {
+        .r_x = (float) xy[0], .r_y = (float) xy[1],
+        .g_x = (float) xy[2], .g_y = (float) xy[3],
+        .b_x = (float) xy[4], .b_y = (float) xy[5],
+        .w_x = (float) xy[6], .w_y = (float) xy[7],
+      };
+      if (!clutter_primaries_is_valid_panel (&primaries))
+        continue;
+
+      *target = (ClutterColorMasteringMetadata) {
+        .has_primaries = TRUE, .primaries = primaries,
+        .has_luminance = TRUE, .min_lum = (float) black, .max_lum = (float) peak,
+        .has_max_cll = TRUE, .max_cll = (float) peak,
+        .has_max_fall = TRUE, .max_fall = (float) sustained,
+      };
+
+      if (n_matrix)
+        {
+          *out_xyz = g_new (float, 9);
+          for (int i = 0; i < 9; i++)
+            (*out_xyz)[i] = (float) m[i];
+        }
+      if (n_values)
+        {
+          float *curves = g_new (float, n_values);
+
+          for (gsize i = 0; i < n_values; i++)
+            curves[i] = values[i] / 65536.0f;
+          *out_curves = g_bytes_new_take (curves, n_values * sizeof (float));
+        }
+      return;
+    }
+}
+
 static void
 apply_hdr_calibration (MetaColorDevice               *device,
                        ClutterLuminance              *luminance,
@@ -865,10 +992,12 @@ get_hdr_temperature_scales (unsigned int  temperature,
   graphene_vec3_to_float (&adapted, scales);
 }
 
-/* Keep temperature changes out of Wayland output descriptions and
+/* Keep device corrections out of Wayland output descriptions and
  * capture targets. Only renderer views use the calibrated state. */
 static UpdateResult
-update_hdr_night_light (MetaColorDevice *device)
+update_hdr_render_state (MetaColorDevice *device,
+                         const float     *xyz,
+                         GBytes          *curves)
 {
   MetaColorManager *manager = device->color_manager;
   unsigned int temperature = meta_color_manager_get_temperature (manager);
@@ -879,18 +1008,21 @@ update_hdr_night_light (MetaColorDevice *device)
   if (eotf->type == CLUTTER_EOTF_TYPE_NAMED &&
       eotf->tf_name == CLUTTER_TRANSFER_FUNCTION_PQ &&
       !device->is_calibrating &&
-      temperature != meta_color_manager_get_default_temperature (manager))
+      (xyz || curves ||
+       temperature != meta_color_manager_get_default_temperature (manager)))
     {
-      float scales[3];
+      float scales[3] = { 1, 1, 1 };
 
-      get_hdr_temperature_scales (temperature, scales);
-      state = clutter_color_state_params_with_output_scales (params, scales);
+      if (temperature != meta_color_manager_get_default_temperature (manager))
+        get_hdr_temperature_scales (temperature, scales);
+      state = clutter_color_state_params_with_output_calibration (params, scales,
+                                                                  xyz, curves);
     }
 
-  if (clutter_color_state_equals (device->night_light_state, state))
+  if (clutter_color_state_equals (device->calibrated_state, state))
     return 0;
 
-  g_set_object (&device->night_light_state, state);
+  g_set_object (&device->calibrated_state, state);
   return UPDATE_RESULT_CALIBRATION;
 }
 
@@ -908,6 +1040,8 @@ update_color_state (MetaColorDevice *color_device)
   ClutterEOTF eotf;
   ClutterLuminance luminance;
   ClutterColorMasteringMetadata mastering;
+  g_autofree float *xyz = NULL;
+  g_autoptr (GBytes) curves = NULL;
   UpdateResult result = 0;
 
   get_color_metadata_from_monitor (monitor, &colorimetry, &eotf,
@@ -925,7 +1059,10 @@ update_color_state (MetaColorDevice *color_device)
   luminance = *clutter_eotf_get_default_luminance (eotf);
   if (eotf.type == CLUTTER_EOTF_TYPE_NAMED &&
       eotf.tf_name == CLUTTER_TRANSFER_FUNCTION_PQ)
-    apply_hdr_calibration (color_device, &luminance, &mastering);
+    {
+      apply_hdr_profile (color_device, &mastering, &xyz, &curves);
+      apply_hdr_calibration (color_device, &luminance, &mastering);
+    }
 
   luminance.ref *= color_device->reference_luminance_factor;
   if (mastering.has_luminance)
@@ -944,7 +1081,7 @@ update_color_state (MetaColorDevice *color_device)
       result |= UPDATE_RESULT_COLOR_STATE;
     }
 
-  result |= update_hdr_night_light (color_device);
+  result |= update_hdr_render_state (color_device, xyz, curves);
   return result;
 }
 
@@ -976,6 +1113,14 @@ meta_color_device_new (MetaColorManager *color_manager,
                                "changed::hdr-calibration",
                                G_CALLBACK (meta_color_device_update),
                                color_device, G_CONNECT_SWAPPED);
+      if (g_settings_schema_has_key (schema, "hdr-profiles"))
+        {
+          color_device->has_hdr_profiles = TRUE;
+          g_signal_connect_object (color_device->hdr_settings,
+                                   "changed::hdr-profiles",
+                                   G_CALLBACK (meta_color_device_update),
+                                   color_device, G_CONNECT_SWAPPED);
+        }
     }
 
   update_color_state (color_device);
@@ -1644,8 +1789,8 @@ meta_color_device_get_color_state (MetaColorDevice *color_device)
 ClutterColorState *
 meta_color_device_get_render_color_state (MetaColorDevice *color_device)
 {
-  if (color_device->night_light_state)
-    return color_device->night_light_state;
+  if (color_device->calibrated_state)
+    return color_device->calibrated_state;
 
   return color_device->color_state;
 }
